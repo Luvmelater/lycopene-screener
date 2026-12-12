@@ -54,9 +54,11 @@
   let generation=0, revision=0, busy=false, queued=false, stream=null, timer=0;
   let streamRequest=false, showOverlay=true, worker=null;
   let marks=[], history=[], hiddenMarks=0;
+  let stats=null;
   $('filter').value='all';
+  $('significance').value='all';
   $('density').value='overview';
-  const {formatId, annotate, findAt, csvText, statusText, restoreMarks, matchesMark} = ColonyResults;
+  const {formatId, annotate, findAt, csvText, statusText, significanceText, drawLoupe, restoreMarks, matchesMark} = ColonyResults;
   const rgb=c=>'rgb('+c.rgb.join(',')+')';
   const limit=(n,min,max)=>Math.min(max,Math.max(min,n));
   function notify(message='') { $('notice').textContent=message; $('notice').hidden=!message; }
@@ -102,10 +104,12 @@
         if (!sameSource) {
           marks=[]; history=[]; view.focus(1);
           $('filter').value='all';
+          $('significance').value='all';
           $('ranking').scrollTop=0;
         }
         displayed=input; publishedName=label;
         colonies=result.colonies;
+        stats=result.stats;
         hiddenMarks=restoreMarks(colonies,marks);
         let closest=null;
         if(sameSource && selected && pinned) {
@@ -175,6 +179,12 @@
     select(findAt(x,y,colonies,badgeBoxes,11/r.scale),true);
   });
 
+  function signalLine(c) {
+    const z=c.z==null?'—':c.z.toFixed(2);
+    const q=c.q==null?'—':c.q<0.001?'&lt;0.001':c.q.toFixed(3);
+    return `<span class="signalLine"><strong class="${c.significance}">${significanceText(c)}</strong><span>z ${z}</span><span>q ${q}</span></span>`;
+  }
+
   function render(listChanged=false) {
     draw();
     const live=publishedName==='实时相机' && !!stream;
@@ -182,10 +192,19 @@
     $('csv').disabled=!colonies.length;
     const list=$('ranking');
     if (listChanged) {
+      const summary=stats.n ? '中位数 '+stats.median.toFixed(2)+'　σ '+stats.sigma.toFixed(2) : '暂无统计';
+      const small=stats.n<ColonyDetector.screening.minN;
+      $('plateStats').textContent='整皿 '+stats.n+'　'+summary+(small?'　样本不足':'');
+      $('redCount').textContent=small?'—':stats.red;
+      $('whiteCount').textContent=small?'—':stats.white;
+      $('listStats').textContent=summary;
       const peak=Math.max(1,colonies[0]?.score||0);
       const focused=list.contains(document.activeElement)?document.activeElement.dataset.id:null;
       const filter=$('filter').value;
-      const shown=colonies.filter(c=>filter==='all' || filter===(c.status||'pending'));
+      const signal=$('significance').value;
+      const shown=colonies.filter(c=>(filter==='all' || filter===(c.status||'pending')) &&
+        (signal==='all' || signal===c.significance ||
+          (signal==='significant' && ['red','white'].includes(c.significance))));
       list.innerHTML=shown.map(c=>`
         <button class="rankrow" data-id="${c.id}">
           <span class="rowname">
@@ -198,7 +217,8 @@
             <span class="track"><i style="width:${limit(100*c.score/peak,0,100)}%"></i></span>
             ${c.score.toFixed(1)}
           </span>
-        </button>`).join('') || '<p class="empty">'+(colonies.length?'此状态下暂无记录，可切回全部状态。':'未检出单菌落，请切换场景或调整检测参数。')+'</p>';
+          ${signalLine(c)}
+        </button>`).join('') || '<p class="empty">'+(colonies.length?'没有符合筛选条件的菌落，可切回全部红度和全部状态。':'未检出单菌落，请切换场景或调整检测参数。')+'</p>';
       if (focused) list.querySelector('[data-id="'+focused+'"]')?.focus({preventScroll:true});
     }
     for (const row of list.children) if (row.dataset.id) row.setAttribute('aria-pressed',String(Number(row.dataset.id)===selected?.id));
@@ -219,16 +239,20 @@
     $('identity').textContent=c?formatId(c):'';
     $('state').textContent=c?statusText(c):'';
     $('state').className='status '+(c?.status||'');
-    const loupe=$('loupe'), lens=loupe.getContext('2d');
-    lens.clearRect(0,0,loupe.width,loupe.height);
+    drawLoupe($('loupe').getContext('2d'),base,c);
     if (!c) {
       $('details').textContent='切换场景或调整参数后再试。';
+      $('sampleKey').textContent='';
       return;
     }
-    const span=Math.max(16,5*c.radius);
-    lens.drawImage(base,c.x-span/2,c.y-span/2,span,span,0,0,loupe.width,loupe.height);
+    const {kind,coreRadius,pixels}=c.sampling;
+    const area=kind==='field'?'检测圆':'等面积圆与轮廓';
+    const core=kind==='pigment'?'全部有效前景':'核心半径上限 '+coreRadius.toFixed(2)+' px';
+    $('sampleKey').innerHTML=`<span><i class="solidKey"></i>${area} · 半径 ${c.radius.toFixed(2)} px</span>
+      <span><i class="dashKey"></i>计分 ${pixels.length} 像素 · ${core}</span>`;
     $('details').innerHTML=`<div>红度 <b>${c.score.toFixed(1)}</b>　圆度 ${c.circularity.toFixed(2)}　${c.area} px²</div>
-      <div>RGB (${c.rgb.join(', ')})</div><div>中心 (${Math.round(c.x)}, ${Math.round(c.y)}) px</div>`;
+      <div>RGB (${c.rgb.join(', ')})</div><div>中心 (${Math.round(c.x)}, ${Math.round(c.y)}) px</div>
+      ${signalLine(c)}`;
   }
   function select(c,fromImage=false) {
     if (!c) return;
@@ -242,10 +266,11 @@
     select(colonies.find(c=>c.id===Number(e.target.closest('button')?.dataset.id)));
     if ($('inspect').getBoundingClientRect().top<0) $('viewer').scrollIntoView({block:'start'});
   });
-  $('filter').onchange=()=>{ $('ranking').scrollTop=0; render(true); };
+  $('significance').onchange=$('filter').onchange=()=>{ $('ranking').scrollTop=0; render(true); };
   function mark(status) {
     if (!selected || stream) return;
-    history.push({marks,point:selected});
+    const {x,y,radius}=selected;
+    history.push({marks,point:{x,y,radius}});
     if (history.length>100) history.shift();
     marks=marks.filter(m=>!matchesMark(m,selected));
     if (selected.status!==status) marks.push({x:selected.x,y:selected.y,radius:selected.radius,status});
@@ -421,7 +446,7 @@
   }
   $('csv').onclick=()=>{
     if(!colonies.length)return;
-    const text = csvText(colonies, base.width, base.height);
+    const text = csvText(colonies, base.width, base.height, stats);
     save(new Blob([text], {type: 'text/csv;charset=utf-8'}), 'csv');
   };
   $('png').onclick=()=>{

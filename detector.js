@@ -14,6 +14,62 @@
   const light = (r, g, b) => 0.299 * r + 0.587 * g + 0.114 * b;
   const median = values => values.sort((a, b) => a - b)[Math.floor(values.length / 2)];
 
+  // Unlike the pixel estimator above, interpolate the two middle plate scores.
+  function quantile(sorted, fraction) {
+    const t=(sorted.length-1)*fraction, i=Math.floor(t);
+    return sorted[i]+(sorted[Math.ceil(t)]-sorted[i])*(t-i);
+  }
+
+  // Two-sided standard normal tail via erfc(|z|/sqrt(2)). Evaluate the
+  // small tail directly to avoid cancellation for high-contrast outliers.
+  function normalP(z) {
+    const x=Math.abs(z)/Math.SQRT2, t=1/(1+0.5*x);
+    const poly=t*(1.00002368+t*(0.37409196+t*(0.09678418+t*(-0.18628806+
+      t*(0.27886807+t*(-1.13520398+t*(1.48851587+t*(-0.82215223+t*0.17087277))))))));
+    return Math.min(1,t*Math.exp(-x*x-1.26551223+poly));
+  }
+
+  const screening=Object.freeze({minN:10, minZ:2.5, minGap:2});
+  function plateStats(colonies) {
+    const valid=colonies.filter(c=>Number.isFinite(c.score)), n=valid.length;
+    const stats={n,median:null,mad:null,sigma:null,method:'none',red:0,white:0};
+    for (const c of colonies) Object.assign(c,{z:null,p:null,q:null,significance:'insufficient'});
+    if (!n) return stats;
+    const scores=valid.map(c=>c.score).sort((a,b)=>a-b);
+    const center=stats.median=quantile(scores,0.5);
+    const mad=stats.mad=quantile(scores.map(v=>Math.abs(v-center)).sort((a,b)=>a-b),0.5);
+    let sigma=1.4826*mad;
+    stats.method='MAD';
+    if (!sigma) {
+      sigma=(quantile(scores,0.75)-quantile(scores,0.25))/1.349;
+      stats.method='IQR';
+    }
+    // Quantized or nearly identical scores must not magnify tiny differences.
+    if (sigma<0.5) {sigma=0.5; stats.method='floor';}
+    stats.sigma=sigma;
+    if (n<screening.minN) return stats;
+    for (const c of valid) {
+      const gap=c.score-center;
+      c.z=gap/sigma;
+      c.p=normalP(c.z);
+      c.significance='normal';
+      if (Math.abs(c.z)<screening.minZ || Math.abs(gap)<screening.minGap) continue;
+      // A rim/glare deduction alone is not evidence of pale color.
+      if (gap<0 && gap+(c.penalty||0)>-sigma) continue;
+      c.significance=gap>0?'red':'white';
+      stats[c.significance]++;
+    }
+    // Benjamini-Hochberg over both tails together, independent of the
+    // exploratory labels, ranking, review marks and current list filters.
+    valid.sort((a,b)=>a.p-b.p);
+    let q=1;
+    for (let i=n-1;i>=0;i--) {
+      q=Math.min(q,valid[i].p*(n/(i+1)));
+      valid[i].q=q;
+    }
+    return stats;
+  }
+
   // Median tiles tolerate small objects. Interpolating their centres avoids seams.
   function background(data, w, h, size = 48, color = true) {
     const cols = Math.ceil(w / size), rows = Math.ceil(h / size);
@@ -141,11 +197,13 @@
       for (let j=0; j<area; j++) mask[queue[j]]=0;
       const x=sx/area, y=sy/area, radius=Math.sqrt(area/Math.PI);
       let xx=0, xy=0, yy=0;
-      const rs=[],gs=[],bs=[];
+      const rs=[],gs=[],bs=[],core=[];
+      const coreR2=0.42*radius*radius;
       for (let j=0; j<area; j++) {
         const q=queue[j], dx=q%w-x, dy=Math.floor(q/w)-y;
         xx+=dx*dx; xy+=dx*dy; yy+=dy*dy;
-        if (dx*dx+dy*dy<=0.42*radius*radius) {
+        if (dx*dx+dy*dy<=coreR2) {
+          core.push(q);
           rs.push(data[q*4]); gs.push(data[q*4+1]); bs.push(data[q*4+2]);
         }
       }
@@ -189,7 +247,9 @@
       // A yellow cast raises R-G as well as G-B. Use central pixels for
       // this weak signal and avoid amplifying single counts in deep shade.
       const score=100*((r-g)-0.32*Math.max(-3,g-b)-0.22*localRG)/Math.max(140,center+35);
-      colonies.push({x,y,area,radius,circularity,xmin,xmax,ymin,ymax,rgb,score});
+      const sampling={kind:'pale',coreRadius:Math.sqrt(coreR2),pixels:Int32Array.from(core),
+        footprint:queue.slice(0,area)};
+      colonies.push({x,y,area,radius,circularity,xmin,xmax,ymin,ymax,rgb,score,sampling});
     }
   }
 
@@ -358,10 +418,12 @@
       const circularity=1-Math.sqrt(variance/16)/radius;
       const area=Math.round(Math.PI*radius**2);
       if (circularity<cfg.circularity || area<cfg.minArea || area>cfg.maxArea) continue;
-      const rs=[],gs=[],bs=[],rg=[];
+      const rs=[],gs=[],bs=[],rg=[],core=[];
+      const coreR2=radius*radius*0.4;
       for (let dy=-r;dy<=r;dy++) for (let dx=-r;dx<=r;dx++) {
-        if (dx*dx+dy*dy>radius*radius*0.4) continue;
+        if (dx*dx+dy*dy>coreR2) continue;
         const p=4*((y+dy)*w+x+dx);
+        core.push(p/4);
         rs.push(data[p]);gs.push(data[p+1]);bs.push(data[p+2]);
       }
       for (const [u,v] of directions) {
@@ -391,9 +453,10 @@
       // Compare cores with the local red-green bias. Reduce confidence
       // near the meniscus and under sharp reflections.
       const glare=lights.some(v=>v>228) || Math.max(...lights)-Math.min(...lights)>65;
-      const score=100*((R-G)-0.32*(G-B)-0.60*local)/Math.max(160,l+35)
-        - (glare ? 4 : 0) - (distance(x,y)>0.78**2 ? 3 : 0);
-      colonies.push({x,y,radius,area,circularity,rgb,score,xmin:Math.ceil(x-radius),xmax:Math.floor(x+radius),
+      const penalty=(glare ? 4 : 0)+(distance(x,y)>0.78**2 ? 3 : 0);
+      const score=100*((R-G)-0.32*(G-B)-0.60*local)/Math.max(160,l+35)-penalty;
+      const sampling={kind:'field',coreRadius:Math.sqrt(coreR2),windowRadius:r,pixels:Int32Array.from(core)};
+      colonies.push({x,y,radius,area,circularity,rgb,score,penalty,sampling,xmin:Math.ceil(x-radius),xmax:Math.floor(x+radius),
         ymin:Math.ceil(y-radius),ymax:Math.floor(y+radius)});
     }
     return colonies;
@@ -526,13 +589,18 @@
         correction * area / (Math.PI * outerRadius**2));
       const shape = { x, y, area, radius: Math.sqrt(area/Math.PI), circularity, xmin, xmax, ymin, ymax };
       if (circularity < cfg.circularity) { rejected.push(shape); continue; }
-      const scores = [], rs = [], gs = [], bs = [];
+      const scores = [], rs = [], gs = [], bs = [], core = [];
       for (let j = 0; j < area; j++) {
         const q = queue[j];
         if (!valid[q]) continue;
+        core.push(q);
         scores.push(delta[q]); rs.push(data[q*4]); gs.push(data[q*4+1]); bs.push(data[q*4+2]);
       }
-      colonies.push({ ...shape, score: median(scores), rgb: [median(rs), median(gs), median(bs)] });
+      // Copy before flood() reuses queue. Filled holes belong only to the footprint.
+      const footprint=queue.slice(0,area);
+      const sampling={kind:'pigment',footprint,coreRadius:null,
+        pixels:votes===area?footprint:Int32Array.from(core)};
+      colonies.push({ ...shape, sampling, score: median(scores), rgb: [median(rs), median(gs), median(bs)] });
     }
     if (cfg.scene !== 'pigment') {
       addPale(data, w, h, cfg, colonies, mask, queue, flood);
@@ -546,12 +614,12 @@
     colonies.forEach((c, i) => { c.id = i+1; });
     colonies.sort((a,b) => b.score-a.score || a.id-b.id);
     colonies.forEach((c,i) => { c.rank = i+1; });
-    return { colonies, rejected };
+    return { colonies, rejected, stats:plateStats(colonies) };
   }
   function workerSource() {
     return "(" + installDetector.toString() + ")();\nself.onmessage=({data})=>self.postMessage(ColonyDetector.detect(data.frame,data.config));";
   }
-  const api = { detect, analysisSize, defaults, presets, redness, workerSource };
+  const api = { detect, analysisSize, defaults, presets, redness, workerSource, plateStats, screening };
   if (typeof module === 'object' && module.exports) module.exports = api;
   else globalThis.ColonyDetector = api;
 })();
