@@ -1,0 +1,429 @@
+(() => {
+  'use strict';
+  const $ = id => document.getElementById(id);
+  const icons = {
+    plus:'M5 12h14 M12 5v14', minus:'M5 12h14', next:'M9 5l7 7-7 7',
+    check:'M4 12l5 5L20 6', undo:'M9 5l-6 6 6 6 M3 11h11a6 6 0 0 1 6 6v2',
+    photo:'M3 7h4l2-3h6l2 3h4v13H3z M16 13a4 4 0 1 1-8 0 4 4 0 0 1 8 0',
+    layout:'M3 4h18v16H3z M9 4v16 M9 10h12', help:'M9 9a3 3 0 1 1 5.1 2.1c-1.4.9-2.1 1.4-2.1 3 M12 17h.01',
+    camera:'M3 6h12v12H3z M15 10l6-3v10l-6-3', upload:'M12 16V3 M7 8l5-5 5 5 M4 16v4h16v-4',
+    scan:'M3 8V3h5 M16 3h5v5 M21 16v5h-5 M8 21H3v-5 M6 12h12', eye:'M2 12s3-7 10-7 10 7 10 7-3 7-10 7S2 12 2 12Z',
+    expand:'M4 9V4h5 M15 4h5v5 M20 15v5h-5 M9 20H4v-5', pointer:'M5 3l14 10-7 1-3 7z',
+    plate:'M3 11v4c0 3 4 5 9 5s9-2 9-5v-4 M3 11c0-3 4-5 9-5s9 2 9 5-4 5-9 5-9-2-9-5Z M9 10h.02 M14 12h.02',
+    sliders:'M4 6h7m4 0h5 M4 12h2m4 0h10 M4 18h10m4 0h2 M11 4v4 M7 10v4 M15 16v4',
+    reset:'M4 10a8 8 0 1 1 1 7 M4 4v6h6', rank:'M3 20h18 M5 17v-5h3v5 M11 17V5h3v12 M17 17V9h3v8',
+    sort:'M7 4v15m-3-3 3 3 3-3 M13 6h7 M13 11h5 M13 16h3',
+    file:'M5 3h9l5 5v13H5z M14 3v6h5 M8 13h8 M8 16h6', image:'M3 4h18v16H3z M4 17l5-6 4 4 3-3 5 5 M16 8h.1',
+    target:'M12 2v4m0 12v4M2 12h4m12 0h4', info:'M12 11v6 M12 7h.01', close:'M5 5l14 14 M19 5L5 19'
+  };
+  for (const el of document.querySelectorAll('[data-icon]')) {
+    const key = el.dataset.icon;
+    const circles = {help:'<circle cx="12" cy="12" r="9"/>',eye:'<circle cx="12" cy="12" r="3"/>',target:'<circle cx="12" cy="12" r="7"/><circle cx="12" cy="12" r="2"/>',info:'<circle cx="12" cy="12" r="9"/>'};
+    el.outerHTML = '<svg aria-hidden="true" class="ico" viewBox="0 0 24 24">'+(circles[key]||'')+'<path d="'+icons[key]+'"/></svg>';
+  }
+  const config = {...ColonyDetector.defaults};
+  const fields = [
+    ['threshold','对比阈值',4,65,1,''],['circularity','最小圆度',0.35,0.98,0.01,''],
+    ['minArea','最小面积',4,500,1,' px²'],['maxArea','最大面积',30,8000,10,' px²']
+  ];
+  const ranges = new Map();
+  for (const [key,label,min,max,step,unit] of fields) {
+    const el=document.createElement('div');
+    el.className='param';
+    el.innerHTML='<label for="'+key+'">'+label+'<output for="'+key+'"></output></label><input type="range" id="'+key+'">';
+    $('params').append(el);
+    const input=$(key), output=el.querySelector('output');
+    Object.assign(input,{min,max,step});
+    const sync=()=>{ input.value=config[key]; output.textContent=(step<1?config[key].toFixed(2):config[key])+unit; };
+    ranges.set(key,sync); sync();
+    input.addEventListener('input',()=>{
+      config[key]=Number(input.value);
+      if (config.minArea>config.maxArea) {
+        if(key==='minArea') config.maxArea=Math.ceil(config.minArea/10)*10;
+        else config.minArea=config.maxArea;
+      }
+      ranges.forEach(fn=>fn()); requestAnalysis();
+    });
+  }
+
+  const plate=$('plate'), ctx=plate.getContext('2d');
+  const base=document.createElement('canvas'), baseCtx=base.getContext('2d');
+  const capture=document.createElement('canvas'), captureCtx=capture.getContext('2d',{willReadFrequently:true});
+  const video=$('video');
+  let frame=null, displayed=null, sourceName='', publishedName='', colonies=[], selected=null, pinned=false;
+  let generation=0, revision=0, busy=false, queued=false, stream=null, timer=0;
+  let streamRequest=false, showOverlay=true, worker=null;
+  let marks=[], history=[], hiddenMarks=0;
+  $('filter').value='all';
+  $('density').value='top';
+  const {formatId, annotate, findAt, csvText, statusText, restoreMarks, matchesMark} = ColonyResults;
+  const rgb=c=>'rgb('+c.rgb.join(',')+')';
+  const limit=(n,min,max)=>Math.min(max,Math.max(min,n));
+  function notify(message='') { $('notice').textContent=message; $('notice').hidden=!message; }
+
+  // A single pending frame bounds memory. Revisions discard superseded computations.
+  // Blob workers keep offline processing responsive even under file://.
+  // Fall back to the same pure function if local policy blocks workers.
+  if (typeof window.Worker==='function') {
+    try {
+      if (location.protocol!=='file:' && document.currentScript?.src) worker=new Worker('./worker.js');
+      else {
+        const url=URL.createObjectURL(new Blob([ColonyDetector.workerSource()],{type:'text/javascript'}));
+        try { worker=new Worker(url); } finally { URL.revokeObjectURL(url); }
+      }
+      worker.onerror=()=>{worker?.terminate();worker=null;};
+    } catch { worker=null; }
+  }
+  function analyze(input,opts) {
+    if(!worker) return Promise.resolve(ColonyDetector.detect(input,opts));
+    return new Promise((resolve, reject)=>{
+      worker.onmessage=e=>resolve(e.data);
+      worker.onerror=()=>{
+        worker.terminate(); worker=null;
+        try { resolve(ColonyDetector.detect(input,opts)); }
+        catch (error) { reject(error); }
+      };
+      worker.postMessage({frame:input,config:opts});
+    });
+  }
+  async function requestAnalysis() {
+    if(!frame) return;
+    revision++; queued=true;
+    if(busy) return;
+    busy=true;
+    $('viewer').setAttribute('aria-busy','true');
+    try {
+      while(queued) {
+        queued=false;
+        const ticket=revision, input=frame, label=sourceName;
+        const result=await analyze(input,{...config});
+        if(ticket!==revision) continue;
+        const sameSource=displayed===input || (stream && label==='实时相机' && publishedName===label);
+        if (!sameSource) {
+          marks=[]; history=[]; view.focus(1);
+          $('filter').value='all';
+          $('ranking').scrollTop=0;
+        }
+        displayed=input; publishedName=label;
+        colonies=result.colonies;
+        hiddenMarks=restoreMarks(colonies,marks);
+        let closest=null;
+        if(sameSource && selected && pinned) {
+          let dist=Infinity;
+          for(const c of colonies) {
+            const d=Math.hypot(c.x-selected.x,c.y-selected.y);
+            if(d<dist && d<Math.max(4,selected.radius)){closest=c;dist=d;}
+          }
+        }
+        pinned=!!closest; selected=closest||colonies[0]||null;
+        if(base.width!==input.width || base.height!==input.height){base.width=input.width;base.height=input.height;}
+        baseCtx.putImageData(new ImageData(input.data,input.width,input.height),0,0);
+        $('source').textContent=label; $('resolution').textContent=input.width+' × '+input.height;
+        render(true);
+      }
+    } catch { notify('图像分析失败，请重新载入图片或演示平板。'); }
+    finally { busy=false; $('viewer').setAttribute('aria-busy','false'); }
+  }
+
+  const view=ColonyViewer.createView();
+  const rect=()=>view.rect(plate.getBoundingClientRect(),base.width,base.height);
+  let badgeBoxes=[];
+  function draw() {
+    if (!displayed) return;
+    const box=plate.getBoundingClientRect();
+    if (!box.width || !box.height) return;
+    const dpr=Math.min(3,window.devicePixelRatio||1);
+    const width=Math.round(box.width*dpr),height=Math.round(box.height*dpr);
+    if (plate.width!==width || plate.height!==height) {plate.width=width;plate.height=height;}
+    const {left,top,scale,zoom}=rect();
+    ctx.clearRect(0,0,width,height);
+    ctx.save();
+    ctx.setTransform(dpr*scale,0,0,dpr*scale,dpr*left,dpr*top);
+    ctx.drawImage(base,0,0);
+    badgeBoxes=showOverlay ? annotate(ctx,colonies,selected?.id,1/scale,$('density').value,base) : [];
+    ctx.restore();
+    const units=Math.max(1,Math.min(50,Math.floor(56/scale)));
+    $('scale').style.width=(scale*units)+'px';
+    $('scaleText').textContent=units+' px';
+    $('fit').textContent=+zoom.toFixed(1)+'×';
+    $('minus').disabled=zoom<=1;
+    $('plus').disabled=zoom>=8;
+    plate.style.cursor=zoom>1?'grab':'crosshair';
+  }
+  function changeZoom(factor) {
+    if (!displayed) return;
+    const {zoom}=rect();
+    view.focus(factor ? zoom*factor : 1,selected);
+    draw();
+  }
+  $('minus').onclick=()=>changeZoom(0.5);
+  $('plus').onclick=()=>changeZoom(2);
+  $('fit').onclick=()=>changeZoom(0);
+  $('focusSpot').onclick=()=>{
+    if (!selected) return;
+    view.focus(Math.max(4,rect().zoom),selected);
+    draw();
+  };
+  ColonyViewer.attach(plate,(from,to,ratio)=>{
+    if (!displayed) return;
+    view.gesture(plate.getBoundingClientRect(),base.width,base.height,from,to,ratio);
+    draw();
+  },p=>{
+    if (!displayed) return;
+    const r=rect(), {x,y}=r.point(p.x,p.y);
+    if (x<0 || x>=base.width || y<0 || y>=base.height) return;
+    select(findAt(x,y,colonies,badgeBoxes,11/r.scale),true);
+  });
+
+  function render(listChanged=false) {
+    draw();
+    const live=publishedName==='实时相机' && !!stream;
+    $('count').textContent=colonies.length+' 个单菌落';
+    $('csv').disabled=!colonies.length;
+    const list=$('ranking');
+    if (listChanged) {
+      const peak=Math.max(1,colonies[0]?.score||0);
+      const focused=list.contains(document.activeElement)?document.activeElement.dataset.id:null;
+      const filter=$('filter').value;
+      const shown=colonies.filter(c=>filter==='all' || filter===(c.status||'pending'));
+      list.innerHTML=shown.map(c=>`
+        <button class="rankrow" data-id="${c.id}">
+          <span class="rowname">
+            <span class="rank ${c.rank<=3?'top':''}">${String(c.rank).padStart(2,'0')}</span>
+            <i class="swatch" style="background:${rgb(c)}"></i>
+            <span class="cid">${formatId(c)}</span>
+          </span>
+          <span class="status ${c.status||''}">${statusText(c)}</span>
+          <span class="scorecell">
+            <span class="track"><i style="width:${limit(100*c.score/peak,0,100)}%"></i></span>
+            ${c.score.toFixed(1)}
+          </span>
+        </button>`).join('') || '<p class="empty">'+(colonies.length?'此状态下暂无记录，可切回全部状态。':'未检出单菌落，请切换场景或调整检测参数。')+'</p>';
+      if (focused) list.querySelector('[data-id="'+focused+'"]')?.focus({preventScroll:true});
+    }
+    for (const row of list.children) if (row.dataset.id) row.setAttribute('aria-pressed',String(Number(row.dataset.id)===selected?.id));
+    const picked=colonies.filter(c=>c.status==='picked').length;
+    const excluded=colonies.filter(c=>c.status==='excluded').length;
+    const pending=colonies.length-picked-excluded;
+    $('progress').textContent=live?'定格后可记录挑取状态':
+      '待复核 '+pending+'　已挑取 '+picked+'　已排除 '+excluded+
+      (hiddenMarks?'　另有 '+hiddenMarks+' 条未匹配，不导出':'');
+    const c=selected;
+    $('pick').disabled=$('exclude').disabled=!c || live;
+    $('undo').disabled=!history.length || live;
+    $('next').disabled=!c || pending<=Number(!c?.status);
+    $('focusSpot').disabled=!c;
+    $('pick').querySelector('span').textContent=c?.status==='picked'?'取消挑取':'已挑取';
+    $('exclude').querySelector('span').textContent=c?.status==='excluded'?'撤回排除':'排除';
+    $('detailRank').textContent=c?'排名 #'+c.rank:'暂无候选';
+    $('identity').textContent=c?formatId(c):'';
+    $('state').textContent=c?statusText(c):'';
+    $('state').className='status '+(c?.status||'');
+    const loupe=$('loupe'), lens=loupe.getContext('2d');
+    lens.clearRect(0,0,loupe.width,loupe.height);
+    if (!c) {
+      $('details').textContent='切换场景或调整参数后再试。';
+      return;
+    }
+    const span=Math.max(16,5*c.radius);
+    lens.drawImage(base,c.x-span/2,c.y-span/2,span,span,0,0,loupe.width,loupe.height);
+    $('details').innerHTML=`<div>红度 <b>${c.score.toFixed(1)}</b>　圆度 ${c.circularity.toFixed(2)}　${c.area} px²</div>
+      <div>RGB (${c.rgb.join(', ')})</div><div>中心 (${Math.round(c.x)}, ${Math.round(c.y)}) px</div>`;
+  }
+  function select(c,fromImage=false) {
+    if (!c) return;
+    selected=c; pinned=true;
+    if (!fromImage && rect().zoom>1) view.focus(rect().zoom,c);
+    render();
+    const list=$('ranking'),row=list.querySelector('[data-id="'+c.id+'"]');
+    if (row) list.scrollTop+=row.getBoundingClientRect().top-list.getBoundingClientRect().top-(list.clientHeight-row.clientHeight)/2;
+  }
+  $('ranking').addEventListener('click',e=>{
+    select(colonies.find(c=>c.id===Number(e.target.closest('button')?.dataset.id)));
+    if ($('inspect').getBoundingClientRect().top<0) $('viewer').scrollIntoView({block:'start'});
+  });
+  $('filter').onchange=()=>{ $('ranking').scrollTop=0; render(true); };
+  function mark(status) {
+    if (!selected || stream) return;
+    history.push({marks,point:selected});
+    if (history.length>100) history.shift();
+    marks=marks.filter(m=>!matchesMark(m,selected));
+    if (selected.status!==status) marks.push({x:selected.x,y:selected.y,radius:selected.radius,status});
+    pinned=true;
+    hiddenMarks=restoreMarks(colonies,marks);
+    render(true);
+  }
+  $('pick').onclick=()=>mark('picked');
+  $('exclude').onclick=()=>mark('excluded');
+  $('undo').onclick=()=>{
+    if (!history.length || stream) return;
+    const prev=history.pop();
+    marks=prev.marks;
+    hiddenMarks=restoreMarks(colonies,marks);
+    render(true);
+    select(colonies.find(c=>matchesMark(prev.point,c)));
+  };
+  $('next').onclick=()=>{
+    if (!selected) return;
+    const next=colonies.find(c=>!c.status && c.rank>selected.rank) || colonies.find(c=>!c.status);
+    select(next);
+  };
+  function overlay(on) {
+    showOverlay=on;
+    $('overlay').setAttribute('aria-pressed',on);
+    draw();
+  }
+  $('overlay').onclick=()=>overlay(!showOverlay);
+  $('density').onchange=()=>overlay(true);
+  function scene(name) {
+    Object.assign(config,ColonyDetector.presets[name]);
+    $('scene').value=name;
+    ranges.forEach(fn=>fn());
+    requestAnalysis();
+  }
+  $('scene').onchange=()=>scene($('scene').value);
+  $('reset').onclick=()=>scene('auto');
+  function expand(on){
+    $('viewer').classList.toggle('enlarged',on);document.body.style.overflow=on?'hidden':'';
+    $('expand').setAttribute('aria-label',on?'收起视图':'放大视图');$('expand').title=on?'收起视图':'放大视图';
+    draw();
+  }
+  $('expand').onclick=()=>expand(!$('viewer').classList.contains('enlarged'));
+  document.addEventListener('keydown',e=>{if(e.key==='Escape') expand(false);});
+  if(typeof ResizeObserver!=='undefined') new ResizeObserver(draw).observe(plate);
+  else window.addEventListener('resize',draw);
+  $('help').onclick=()=>$('guide').showModal(); $('closeHelp').onclick=()=>$('guide').close();
+
+  function pixels(source,w,h){
+    const cap=source===video?800:1344;
+    const scale=Math.min(1,cap/Math.max(w,h));
+    const width=Math.max(1,Math.round(w*scale)),height=Math.max(1,Math.round(h*scale));
+    if(capture.width!==width || capture.height!==height){capture.width=width;capture.height=height;}
+    captureCtx.imageSmoothingQuality='high';
+    captureCtx.clearRect(0,0,width,height);captureCtx.drawImage(source,0,0,width,height);
+    return captureCtx.getImageData(0,0,width,height);
+  }
+  function stopCamera(){
+    clearTimeout(timer);
+    if(stream) stream.getTracks().forEach(track=>track.stop());
+    stream=null; video.srcObject=null;streamRequest=false;
+    $('camera').querySelector('span').textContent='开启相机';
+  }
+  function switchSource(){
+    // Keep the visible snapshot usable if a replacement image or camera fails.
+    if (stream || streamRequest) freeze();
+    generation++;
+    revision++;
+    queued = false;
+    if (displayed) {
+      frame = displayed;
+      sourceName = publishedName;
+    }
+    pinned = false;
+    notify();
+    return generation;
+  }
+  function mayReplace() {
+    return !marks.length || window.confirm('换图会清空挑取记录。继续换图吗？如需保存，请取消并导出 CSV。');
+  }
+  function presentDemo(){
+    if (!mayReplace()) return;
+    switchSource();sourceName='合成演示平板';frame=ColonyDemo.makeDemo();requestAnalysis();
+  }
+  $('demo').onclick=presentDemo;
+  async function loadFile(file){
+    if(!file || !mayReplace()) return;
+    const token=switchSource();
+    notify('正在读取照片…');
+    const url=URL.createObjectURL(file), image=new Image();
+    try{
+      image.src=url;await image.decode(); if(token!==generation) return;
+      frame=pixels(image,image.naturalWidth,image.naturalHeight);sourceName=file.name;
+      notify();
+      requestAnalysis();
+    }catch{if(token===generation)notify('无法读取这张图片，请选择可解码的 JPG、PNG 或 WebP 图片。');}
+    finally{URL.revokeObjectURL(url);}
+  }
+  $('takePhoto').onclick=()=>{
+    if(stream || streamRequest) freeze();
+    $('photo').click();
+  };
+  $('upload').onclick=()=>$('file').click();
+  for (const input of [$('file'), $('photo')]) {
+    input.onchange=({target})=>{
+      const file=target.files[0];
+      target.value='';
+      loadFile(file);
+    };
+  }
+  let dragDepth=0;
+  const fileDrag=e=>Array.from(e.dataTransfer?.types||[]).includes('Files');
+  window.addEventListener('dragenter',e=>{if(fileDrag(e)){e.preventDefault();dragDepth++;$('viewer').classList.add('drag');}});
+  window.addEventListener('dragover',e=>{if(fileDrag(e))e.preventDefault();});
+  window.addEventListener('dragleave',()=>{if(--dragDepth<=0){dragDepth=0;$('viewer').classList.remove('drag');}});
+  window.addEventListener('drop',e=>{if(!fileDrag(e))return;e.preventDefault();dragDepth=0;$('viewer').classList.remove('drag');loadFile(e.dataTransfer.files[0]);});
+
+  function freeze(message=''){
+    const captured=stream && displayed && publishedName==='实时相机';
+    generation++;revision++;queued=false;stopCamera();
+    if(displayed){frame=displayed;sourceName=captured?'相机定格':publishedName;publishedName=sourceName;$('source').textContent=sourceName;}
+    if (displayed) render();
+    notify(message);
+  }
+  async function camera(){
+    if(stream||streamRequest){freeze();return;}
+    if (!mayReplace()) return;
+    const token=switchSource();
+    if(window.isSecureContext===false || !navigator.mediaDevices?.getUserMedia){
+      notify('此页面无法开启实时相机。请点“拍照识别”拍一张照片继续。如需实时预览，请通过 HTTPS 或在电脑本机通过 localhost 打开。');
+      return;
+    }
+    streamRequest=true;$('camera').querySelector('span').textContent='取消开启';
+    try{
+      const acquired=await navigator.mediaDevices.getUserMedia({audio:false,video:{facingMode:{ideal:'environment'},width:{ideal:1280}}});
+      if(token!==generation){acquired.getTracks().forEach(t=>t.stop());return;}
+      stream=acquired;video.srcObject=stream;
+      const ended=()=>{if(token===generation)freeze('相机采集已结束，已保留最近的画面。');};
+      for(const track of stream.getVideoTracks()) track.addEventListener('ended',ended,{once:true});
+      await video.play();if(token!==generation)return;
+      streamRequest=false;$('camera').querySelector('span').textContent='定格并关闭';
+      async function tick(){
+        if(token!==generation) return;
+        const started = performance.now();
+        if(!busy && video.readyState>=2 && video.videoWidth){
+          sourceName='实时相机';frame=pixels(video,video.videoWidth,video.videoHeight);
+          await requestAnalysis();
+        }
+        if(token===generation) timer=setTimeout(()=>tick().catch(ended),Math.max(16,100-(performance.now()-started)));
+      }
+      await tick();
+    }catch(error){
+      if(token===generation){
+        const blocked=error.name==='NotAllowedError' || error.name==='SecurityError';
+        freeze(blocked?'浏览器限制了实时相机访问。请点“拍照识别”继续，或在浏览器设置中允许相机访问。':'实时相机暂时不可用。请点“拍照识别”继续，或用“选择图片”打开已有照片。');
+      }
+    }
+  }
+  $('camera').onclick=camera;
+  window.addEventListener('pagehide',()=>{if(stream||streamRequest)freeze();});
+
+  function save(blob,extension) {
+    const url=URL.createObjectURL(blob), a=document.createElement('a');
+    a.download='菌落筛选-'+new Date().toISOString().replace(/[:.]/g,'-')+'.'+extension;
+    a.href=url;document.body.append(a);a.click();a.remove();setTimeout(()=>URL.revokeObjectURL(url),30000);
+  }
+  $('csv').onclick=()=>{
+    if(!colonies.length)return;
+    const text = csvText(colonies, base.width, base.height);
+    save(new Blob([text], {type: 'text/csv;charset=utf-8'}), 'csv');
+  };
+  $('png').onclick=()=>{
+    if(!displayed)return;
+    const out=document.createElement('canvas');out.width=base.width;out.height=base.height;
+    const target=out.getContext('2d');
+    target.drawImage(base,0,0);
+    annotate(target,colonies,selected?.id,1,$('density').value);
+    out.toBlob(blob=>{if(blob)save(blob,'png');else notify('浏览器未能生成 PNG，请重试。');},'image/png');
+  };
+  presentDemo();
+})();
