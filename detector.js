@@ -4,6 +4,7 @@
   const defaults = Object.freeze({ scene: 'auto', threshold: 10, minArea: 10, maxArea: 4000, circularity: 0.61 });
   const presets = Object.freeze({
     auto: defaults,
+    field: {...defaults, scene: 'field', threshold: 8, minArea: 5, maxArea: 1200},
     pigment: {...defaults, scene: 'pigment', maxArea: 900},
     close: {...defaults, scene: 'close', minArea: 40, maxArea: 8000},
     dense: {...defaults, scene: 'dense', minArea: 6, maxArea: 500}
@@ -104,13 +105,18 @@
       for (let x=0; x<w; x++) {
         const i=y*w+x, p=i*4, r=data[p], g=data[p+1], b=data[p+2];
         const l=lum[i]=light(r,g,b);
-        if (data[p+3]<240 || l<42 || l>226 || Math.max(r,g,b)-Math.min(r,g,b)>36) continue;
+        if (data[p+3]<240 || l<42 || l>226) continue;
+        const warm=r-g>=6 && r-g<=24 && r-b>=8 && r-b<=56 && g-b<=1.8*(r-g);
+        if (!warm && Math.max(r,g,b)-Math.min(r,g,b)>36) continue;
         const [lx,rx,fx]=bg.xs[x];
         const a=ty*bg.cols+lx, c=by*bg.cols+lx, k=rx-lx;
         const local=(1-fy)*((1-fx)*bg.lum[a]+fx*bg.lum[a+k])+fy*((1-fx)*bg.lum[c]+fx*bg.lum[c+k]);
         const d=l-local;
-        if (local < 125 && d > cfg.threshold * (0.6 + local/70)) mask[i]=4;
-        if (local > 130 && -d > cfg.threshold * 1.6 && l>local*0.59) mask[i]=5;
+        // Crops without a visible rim can also have warm cores on either
+        // side of a shadow. Overlap the neutral gates around mid-gray.
+        if ((local<=130 && d>cfg.threshold*(0.6+local/70)) ||
+            (warm && local>=110 && d>cfg.threshold*1.2)) mask[i]=4;
+        if ((local>=125 || (warm && local>=110)) && -d>cfg.threshold*1.6 && l>local*0.59) mask[i]=5;
       }
     }
     splitPale(mask,w,h,queue,flood,cfg);
@@ -171,7 +177,8 @@
       const typical=median(surround);
       if (type===4 && surround[1]<typical*0.70) continue;
       const localRG=median(ringRG);
-      if (type===5 && (center<90 || localRG>2 || r-g<localRG+3)) continue;
+      if (type===5 && (center<90 || r-g<localRG+3 || (localRG>2 && r-g<localRG+8))) continue;
+      if (type===4 && typical>130 && r-g<localRG+4) continue;
       if (type===4 && (b-g>12 || center<54)) continue;
       let overlap=false;
       for (let j=0; j<initial; j++) {
@@ -186,11 +193,233 @@
     }
   }
 
+  // Find a warm translucent dish on a cooler surround. Fit the outside
+  // envelope so shadows, reflections and holes in the agar have little weight.
+  function findDish({data,width:w,height:h}) {
+    if (Math.min(w,h)<100) return null;
+    const step=Math.max(1,Math.round(Math.max(w,h)/240));
+    const cols=Math.floor(w/step), rows=Math.floor(h/step), n=cols*rows;
+    const warm=new Uint8Array(n), mask=new Uint8Array(n);
+    const pixel=i=>4*(Math.floor(step/2)*(w+1)+step*(i%cols+w*Math.floor(i/cols)));
+    for (let i=0;i<n;i++) {
+      const p=pixel(i), r=data[p], g=data[p+1], b=data[p+2];
+      warm[i]=data[p+3]>239 && g>55 && r>=g-2 && r-b>=5;
+    }
+    for (let y=1;y<rows-1;y++) for (let x=1;x<cols-1;x++) {
+      const i=y*cols+x;
+      let sum=0;
+      for (let j=i-cols;j<=i+cols;j+=cols) sum+=warm[j-1]+warm[j]+warm[j+1];
+      mask[i]=sum>=5;
+    }
+    let points=[];
+    for (let i=0;i<n;i++) {
+      if (!mask[i]) continue;
+      const part=[i];
+      mask[i]=0;
+      for (let j=0;j<part.length;j++) {
+        const q=part[j];
+        for (const k of [q-1,q+1,q-cols,q+cols]) if (mask[k]) {mask[k]=0;part.push(k);}
+      }
+      if (part.length>points.length) points=part;
+    }
+    if (points.length<n*0.035 || points.length>n*0.86) return null;
+    let cx=0,cy=0,strong=0;
+    for (const i of points) {
+      cx+=i%cols; cy+=Math.floor(i/cols);
+      const p=pixel(i);
+      if (data[p]-data[p+1]>28) strong++;
+    }
+    cx/=points.length; cy/=points.length;
+    const bins=new Array(128);
+    for (const i of points) {
+      const x=i%cols-cx, y=Math.floor(i/cols)-cy, r=x*x+y*y;
+      const k=Math.floor(Math.atan2(y,x)*64/Math.PI+64)%128;
+      if (!bins[k] || bins[k].r<r) bins[k]={x,y,r};
+    }
+    // Least squares fit of ax² + 2bxy + cy² + dx + ey = 1. Trim
+    // inconsistent arcs (occlusion or a clipped frame) before the final fit.
+    let edge=bins.filter(Boolean), fit;
+    for (const tolerance of [0.2,0.09,0.055]) {
+      if (edge.length<76) return null;
+      const m=Array.from({length:5},()=>new Float64Array(6));
+      for (const {x,y} of edge) {
+        const v=[x*x,2*x*y,y*y,x,y,1];
+        for (let j=0;j<5;j++) for (let k=0;k<6;k++) m[j][k]+=v[j]*v[k];
+      }
+      for (let j=0;j<5;j++) {
+        const pivot=m[j][j];
+        if (pivot<1e-6) return null;
+        for (let k=j;k<6;k++) m[j][k]/=pivot;
+        for (let l=0;l<5;l++) if (l!==j) {
+          const f=m[l][j];
+          for (let k=j;k<6;k++) m[l][k]-=f*m[j][k];
+        }
+      }
+      const [a,b,c,d,e]=m.map(row=>row[5]), det=a*c-b*b;
+      if (det<=0 || a<=0) return null;
+      const u=(b*e-c*d)/(2*det), v=(b*d-a*e)/(2*det);
+      const scale=1-(d*u+e*v)/2, spread=Math.hypot(a-c,2*b);
+      const major=Math.sqrt(2*scale/(a+c-spread)), minor=Math.sqrt(2*scale/(a+c+spread));
+      const unit=scale*step*step;
+      fit={x:(cx+u+0.5)*step,y:(cy+v+0.5)*step,major:major*step,minor:minor*step,a:a/unit,b:b/unit,c:c/unit};
+      edge=bins.filter(p=>p && Math.abs(Math.sqrt((a*(p.x-u)**2+2*b*(p.x-u)*(p.y-v)+c*(p.y-v)**2)/scale)-1)<tolerance);
+    }
+    const fill=points.length*step**2/(Math.PI*fit.major*fit.minor);
+    // A crop or predominantly saturated pigment calls for component analysis.
+    if (edge.length<90 || fit.minor<0.55*fit.major || fill<0.65 || fill>1.14 || strong>0.01*points.length) return null;
+    return fit;
+  }
+
+  function fieldSpots({data,width:w,height:h}, dish, cfg) {
+    const size=Math.sqrt(dish.major*dish.minor);
+    const x0=Math.max(0,Math.floor(dish.x-dish.major)), x1=Math.min(w,Math.ceil(dish.x+dish.major));
+    const y0=Math.max(0,Math.floor(dish.y-dish.major)), y1=Math.min(h,Math.ceil(dish.y+dish.major));
+    // Integral images only cover the bounding square. Each scale compares
+    // a core with its neighborhood in constant time, in either polarity.
+    const stride=x1-x0+1, n=stride*(y1-y0+1), origin=y0*stride+x0;
+    const lum=new Uint32Array(n), tint=new Int32Array(n);
+    for (let y=y0;y<y1;y++) {
+      let sum=0, color=0;
+      for (let x=x0;x<x1;x++) {
+        const p=4*(y*w+x), q=(y+1)*stride+x+1-origin;
+        sum+=(data[p]+2*data[p+1]+data[p+2]+2)>>2;
+        color+=data[p]-data[p+2];
+        lum[q]=sum+lum[q-stride]; tint[q]=color+tint[q-stride];
+      }
+    }
+    function mean(table,i,r) {
+      const a=i-r*stride, b=i+(r+1)*stride;
+      return (table[b+r+1]-table[b-r]-table[a+r+1]+table[a-r])/(2*r+1)**2;
+    }
+    function distance(x,y) {
+      const dx=x-dish.x, dy=y-dish.y;
+      return dish.a*dx*dx+2*dish.b*dx*dy+dish.c*dy*dy;
+    }
+    const candidates=[], response=new Float32Array(n);
+    // Scale the search with the observed dish, not the phone's frame.
+    // Keep a margin inside the plastic rim, also on oblique views.
+    const threshold=cfg.threshold*0.40;
+    for (const r of new Set([0.0045,0.0075,0.009,0.011,0.015].map(f=>Math.max(1,Math.round(size*f))))) {
+      const outer=2*r+1;
+      for (let y=y0+outer;y<y1-outer;y++) for (let x=x0+outer;x<x1-outer;x++) {
+        const i=y*stride+x-origin;
+        if (distance(x,y)>0.93**2) continue;
+        const dl=mean(lum,i,r)-mean(lum,i,outer);
+        const dc=mean(tint,i,r)-mean(tint,i,outer);
+        response[i]=Math.max(Math.abs(dl),dc*0.88);
+      }
+      for (let y=y0+outer;y<y1-outer;y++) for (let x=x0+outer;x<x1-outer;x++) {
+        const i=y*stride+x-origin, v=response[i];
+        if (v<threshold*0.55 || v<response[i-1] || v<=response[i+1] || v<response[i-stride] || v<=response[i+stride] ||
+            v<response[i-stride-1] || v<response[i-stride+1] || v<response[i+stride-1] || v<response[i+stride+1]) continue;
+        candidates.push({x,y,r,v});
+      }
+    }
+    // Inspect the strongest local maxima first. Mark occupied disks only
+    // after validation, so a spurious peak cannot hide a real neighbor.
+    candidates.sort((a,b)=>b.v-a.v);
+    const colonies=[], taken=new Uint8Array(n);
+    const directions=Array.from({length:16},(_,i)=>[Math.cos(i*Math.PI/8),Math.sin(i*Math.PI/8)]);
+    for (const {x,y,r,v} of candidates) {
+      const i=y*stride+x-origin;
+      if (taken[i] || taken[i-r] || taken[i+r] || taken[i-r*stride] || taken[i+r*stride]) continue;
+      const s=Math.round(r*0.36), ring=Math.round(2.6*r+1);
+      if (x-ring-s<x0 || x+ring+s>=x1 || y-ring-s<y0 || y+ring+s>=y1) continue;
+      const l=mean(lum,i,s), t=mean(tint,i,s);
+      if (t<3 || t>58 || l<60 || l>225 || data[4*(y*w+x)+3]<240) continue;
+      const offsets=directions.map(([u,v])=>Math.round(ring*u)+stride*Math.round(ring*v));
+      const lights=offsets.map(o=>mean(lum,i+o,s));
+      const colors=offsets.map(o=>mean(tint,i+o,s));
+      const dl=l-median(lights.slice()), dc=t-median(colors.slice());
+      const color=dc*0.88>Math.abs(dl);
+      const strength=color?dc:Math.abs(dl);
+      if (strength<threshold || strength<0.84*v || dc< -5 || (dl<0 && dc<0 && t<12)) continue;
+      const sign=color?1:Math.sign(dl);
+      const center=color?t:l, samples=color?colors:lights;
+      let support=0;
+      for (const v of samples) if ((center-v)*sign>strength*0.43) support++;
+      if (support<11 || (dc<2 && support<13)) continue;
+      // Estimate the half-contrast radius on 16 rays. Limit the effect of
+      // a few rays running into a neighboring spot on a crowded plate.
+      const radii=[];
+      for (const [u,v] of directions) {
+        let d=1;
+        for (;d<ring;d++) {
+          const q=i+Math.round(d*u)+stride*Math.round(d*v);
+          if ((center-mean(color?tint:lum,q,s))*sign>=strength*0.5) break;
+        }
+        radii.push(d-0.5);
+      }
+      const radius=median(radii.slice());
+      if (radius<size*0.005 || radius>size*0.024 || radius<r*0.82 || radius>r*2.3+0.5) continue;
+      let variance=0;
+      const cap=dc>3 && strength>7 ? 0.64 : 0.85;
+      for (const d of radii) variance+=Math.min((d-radius)**2,(cap*radius)**2);
+      const circularity=1-Math.sqrt(variance/16)/radius;
+      const area=Math.round(Math.PI*radius**2);
+      if (circularity<cfg.circularity || area<cfg.minArea || area>cfg.maxArea) continue;
+      const rs=[],gs=[],bs=[],rg=[];
+      for (let dy=-r;dy<=r;dy++) for (let dx=-r;dx<=r;dx++) {
+        if (dx*dx+dy*dy>radius*radius*0.4) continue;
+        const p=4*((y+dy)*w+x+dx);
+        rs.push(data[p]);gs.push(data[p+1]);bs.push(data[p+2]);
+      }
+      for (const [u,v] of directions) {
+        const p=4*((y+Math.round(v*ring))*w+x+Math.round(u*ring));
+        rg.push(data[p]-data[p+1]);
+      }
+      const rgb=[median(rs),median(gs),median(bs)], [R,G,B]=rgb;
+      const local=median(rg);
+      const rim=distance(x,y)>0.84**2;
+      // Glare and lettering can both have strong contrast. Weakly tinted
+      // spots need especially consistent support around the circumference.
+      if (rs[rs.length-1]>241 || R<G-1 || R-B<4 || local>21) continue;
+
+      if (rim && (support<12 || dc<3 && (dl<10 || R-G<local+1))) continue;
+      if (strength<6 && (radius<size*0.007 || support<13)) continue;
+      if (Math.abs(dl)>80 || (dl>0 && t<12 && l>188)) continue;
+      if (dc<2) {
+        if (circularity<0.67 && support<16) continue;
+        if (dl>0 && (dl<7 || radius<size*0.007 || (dl>25 && l>188))) continue;
+        if (dl<0 && R-G<=local && (dl< -23 || rim)) continue;
+        if (dl<0 && circularity<0.72 && (support<15 || R-G<=local)) continue;
+      }
+      if (dc<3 && dl>0 && lights.some(v=>v>l+15)) continue;
+      const block=Math.round(1.08*radius);
+      for(let dy=-block;dy<=block;dy++)for(let dx=-block;dx<=block;dx++)
+        if (dx*dx+dy*dy<=block*block) taken[i+dy*stride+dx]=1;
+      // Compare cores with the local red-green bias. Reduce confidence
+      // near the meniscus and under sharp reflections.
+      const glare=lights.some(v=>v>228) || Math.max(...lights)-Math.min(...lights)>65;
+      const score=100*((R-G)-0.32*(G-B)-0.60*local)/Math.max(160,l+35)
+        - (glare ? 4 : 0) - (distance(x,y)>0.78**2 ? 3 : 0);
+      colonies.push({x,y,radius,area,circularity,rgb,score,xmin:Math.ceil(x-radius),xmax:Math.floor(x+radius),
+        ymin:Math.ceil(y-radius),ymax:Math.floor(y+radius)});
+    }
+    return colonies;
+  }
+
+  // Large photos get a second draw from the original when a complete pale
+  // plate is visible. Keep previous sampling for close-ups and dense crops.
+  function analysisSize(w,h,live=false,preview=null) {
+    const cap=live ? 1600 : preview && findDish(preview) ? 2048 : 1344;
+    const scale=Math.min(1,cap/Math.max(w,h));
+    return {width:Math.max(1,Math.round(w*scale)),height:Math.max(1,Math.round(h*scale))};
+  }
+
   function detect({ data, width: w, height: h }, options = {}) {
     if (!Number.isInteger(w) || !Number.isInteger(h) || w < 1 || h < 1 || data?.length !== 4 * w * h) {
       throw new TypeError('需要完整的 RGBA 图像');
     }
     const cfg = { ...defaults, ...options };
+    if (['auto','field','dense'].includes(cfg.scene)) {
+      const frame={data,width:w,height:h}, dish=findDish(frame);
+      if (dish) {
+        const colonies=fieldSpots(frame,dish,cfg);
+        colonies.sort((a,b)=>a.ymin-b.ymin || a.xmin-b.xmin);
+        return rank(colonies,[]);
+      }
+    }
     const n = w * h, mask = new Uint8Array(n), delta = new Float32Array(n);
     const valid = new Uint8Array(n), bg = background(data, w, h);
     for (let y = 0; y < h; y++) {
@@ -309,6 +538,10 @@
       addPale(data, w, h, cfg, colonies, mask, queue, flood);
       colonies.sort((a,b) => a.ymin - b.ymin || a.xmin - b.xmin);
     }
+    return rank(colonies,rejected);
+  }
+
+  function rank(colonies,rejected) {
     // Spatial IDs are independent of redness rank within this frame.
     colonies.forEach((c, i) => { c.id = i+1; });
     colonies.sort((a,b) => b.score-a.score || a.id-b.id);
@@ -318,7 +551,7 @@
   function workerSource() {
     return "(" + installDetector.toString() + ")();\nself.onmessage=({data})=>self.postMessage(ColonyDetector.detect(data.frame,data.config));";
   }
-  const api = { detect, defaults, presets, redness, workerSource };
+  const api = { detect, analysisSize, defaults, presets, redness, workerSource };
   if (typeof module === 'object' && module.exports) module.exports = api;
   else globalThis.ColonyDetector = api;
 })();

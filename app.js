@@ -55,7 +55,7 @@
   let streamRequest=false, showOverlay=true, worker=null;
   let marks=[], history=[], hiddenMarks=0;
   $('filter').value='all';
-  $('density').value='top';
+  $('density').value='overview';
   const {formatId, annotate, findAt, csvText, statusText, restoreMarks, matchesMark} = ColonyResults;
   const rgb=c=>'rgb('+c.rgb.join(',')+')';
   const limit=(n,min,max)=>Math.min(max,Math.max(min,n));
@@ -295,13 +295,20 @@
   $('help').onclick=()=>$('guide').showModal(); $('closeHelp').onclick=()=>$('guide').close();
 
   function pixels(source,w,h){
-    const cap=source===video?800:1344;
-    const scale=Math.min(1,cap/Math.max(w,h));
-    const width=Math.max(1,Math.round(w*scale)),height=Math.max(1,Math.round(h*scale));
-    if(capture.width!==width || capture.height!==height){capture.width=width;capture.height=height;}
-    captureCtx.imageSmoothingQuality='high';
-    captureCtx.clearRect(0,0,width,height);captureCtx.drawImage(source,0,0,width,height);
-    return captureCtx.getImageData(0,0,width,height);
+    function sample({width,height}) {
+      if(capture.width!==width || capture.height!==height){capture.width=width;capture.height=height;}
+      captureCtx.imageSmoothingQuality='high';
+      captureCtx.clearRect(0,0,width,height);
+      captureCtx.drawImage(source,0,0,width,height);
+      return captureCtx.getImageData(0,0,width,height);
+    }
+    const live=source===video;
+    const size=ColonyDetector.analysisSize(w,h,live);
+    const preview=sample(size);
+    if (live || (size.width===w && size.height===h)) return preview;
+    const detail=ColonyDetector.analysisSize(w,h,false,preview);
+    // Resample the original, keeping one coordinate system for marks and CSV.
+    return detail.width===size.width && detail.height===size.height ? preview : sample(detail);
   }
   function stopCamera(){
     clearTimeout(timer);
@@ -380,7 +387,7 @@
     }
     streamRequest=true;$('camera').querySelector('span').textContent='取消开启';
     try{
-      const acquired=await navigator.mediaDevices.getUserMedia({audio:false,video:{facingMode:{ideal:'environment'},width:{ideal:1280}}});
+      const acquired=await navigator.mediaDevices.getUserMedia({audio:false,video:{facingMode:{ideal:'environment'},width:{ideal:1920}}});
       if(token!==generation){acquired.getTracks().forEach(t=>t.stop());return;}
       stream=acquired;video.srcObject=stream;
       const ended=()=>{if(token===generation)freeze('相机采集已结束，已保留最近的画面。');};

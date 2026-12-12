@@ -44,7 +44,7 @@
     for (let i = visible.length - 1; i >= 0; i--) {
       const c = visible[i], selected = c.id===selectedId;
       const top = c.rank<=3, picked=c.status==='picked', excluded=c.status==='excluded';
-      const numbered = mode==='all' || (mode==='top' && (c.rank<=10 || selected));
+      const numbered = mode==='all' || ((mode==='top' || mode==='overview') && (c.rank<=10 || selected));
       const color = picked ? '#59f1b4' : excluded ? '#e2e6ee' : top ? '#ffac61' : '#8cdaff';
       const radius = c.radius + 1.8*scale;
       const ring = (r,stroke,weight) => {
@@ -54,7 +54,7 @@
         context.arc(c.x,c.y,r,0,Math.PI*2);
         context.stroke();
       };
-      if (mode==='dots' && !selected && !c.status) {
+      if (!numbered && !selected && !c.status) {
         ring(1.35*scale,'#152639',3.3);
         ring(1.15*scale,color,2.3);
         continue;
