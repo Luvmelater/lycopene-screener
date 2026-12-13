@@ -187,10 +187,6 @@ dialog .panelhead{position:sticky;top:0;background:var(--panel);border-bottom:1p
 .guidebody{padding:0 22px 22px;line-height:1.8}
 .guidebody h3{font-size:1rem;margin:16px 0 4px}
 .guidebody p{color:var(--muted)}
-[data-preview="true"] .rightcol,[data-preview="true"] .plateSummary,[data-preview="true"] #inspect,[data-preview="true"] .triage,[data-preview="true"] #distribution,[data-preview="true"] #progress{display:none}
-[data-preview="true"] .liveNote{display:flex!important;padding:12px 14px;justify-content:space-between;font-size:.8125rem}
-[data-preview="true"] #camera{background:var(--accent);color:var(--on)}
-[data-preview="true"] .stage{height:62vh;max-height:75vh}
 @media(hover:hover){
   button:not(.primary):not(:disabled):hover,summary:hover{background:var(--hover)}
   button.primary:hover:not(:disabled){filter:brightness(1.1)}
@@ -258,7 +254,48 @@ select{
   background-repeat:no-repeat;background-position:right 8px center;background-size:14px
 }
 .tablehead select{background-color:var(--panel)}
-[data-preview="true"] .viewer:not(.enlarged) .stage{height:60vh}
 @media(max-width:365px){
   select{padding:0 20px 0 5px;background-position:right 3px center}
+}
+
+/* The live stage uses the entire viewport between two safe-area toolbars. */
+body[data-preview=true]{overflow:hidden}
+[data-preview=true] .topbar,[data-preview=true] .intro,[data-preview=true] .rightcol,
+[data-preview=true] .leftcol>:not(.viewer),[data-preview=true] footer,
+[data-preview=true] #viewer>:not(.stage):not(.liveNote){display:none!important}
+[data-preview=true] .viewer{
+  position:fixed;top:0;right:0;bottom:0;left:0;z-index:20;border:none;border-radius:0;
+  display:flex;flex-direction:column;background:var(--stage);color:var(--stageInk);
+  padding:env(safe-area-inset-top) env(safe-area-inset-right) env(safe-area-inset-bottom) env(safe-area-inset-left)
+}
+[data-preview=true] .viewer .stage{flex:1 1 0%;width:100%;height:auto;min-height:0;max-height:none}
+[data-preview=true] .liveNote{
+  display:flex!important;flex:none;align-items:center;justify-content:space-between;
+  padding:6px 16px;font-size:.9375rem
+}
+.liveHead button{min-height:44px;padding:0 6px;border-radius:8px}
+.liveHead .ico{margin-right:5px}
+#autoLive[aria-pressed=true]{color:#7ae6d0}
+.liveFoot{border-top:1px solid #334558}
+#freezeLive{background:#82e3d4;color:#092722;border:none;min-height:48px;margin-left:8px}
+#liveState{line-height:1.3}
+.liveNote button:focus-visible{outline-color:white}
+@media(hover:hover){
+  .liveHead button:hover{background:#26394e}
+  #freezeLive:hover{background:#adf2e7}
+}
+@media(max-width:500px),(max-height:500px){
+  [data-preview=true] .liveNote{padding:4px 8px;font-size:.875rem}
+  #freezeLive{padding:0 12px}
+}
+@media(max-width:355px){
+  [data-preview=true] .liveNote{font-size:.8125rem}
+  .liveHead .ico{display:none}
+}
+@media(orientation:landscape) and (max-height:540px){
+  [data-preview=true] .viewer{flex-direction:row}
+  [data-preview=true] .viewer .stage{height:100%;min-width:0}
+  [data-preview=true] .liveNote{flex-direction:column;width:122px;padding:12px 4px;text-align:center}
+  .liveFoot{border:none;justify-content:center!important}
+  #freezeLive{margin:18px 0 0}
 }

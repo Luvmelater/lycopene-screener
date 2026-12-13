@@ -52,6 +52,8 @@
   const base=document.createElement('canvas'), baseCtx=base.getContext('2d');
   const capture=document.createElement('canvas'), captureCtx=capture.getContext('2d',{willReadFrequently:true});
   const video=$('video');
+  const burst=ColonyCapture.create();
+  let beforeLive=null,automatic=true,previewResult=null;
   let frame=null, displayed=null, sourceName='', publishedName='', colonies=[], selected=null, pinned=false;
   let generation=0, revision=0, busy=false, queued=false, stream=null, timer=0;
   let streamRequest=false, showOverlay=true, worker=null;
@@ -129,6 +131,7 @@
         $('resolution').textContent=input.width+' × '+input.height;
         if(base.width!==input.width || base.height!==input.height){base.width=input.width;base.height=input.height;}
         if(live){
+          previewResult=result;
           colonies=result.colonies;
           selected=null;
           $('count').textContent=result.count+' 个单菌落';
@@ -136,8 +139,11 @@
           draw();
           continue;
         }
-        showPreview(false);
+        const justCaptured=!!beforeLive;
+        beforeLive=null;showPreview(false);
+        $('retake').hidden=!batch[0]?.camera;
         updateBatch(result.registrations||[]);
+        if(justCaptured)$('retake').focus?.();
         if($('notice').textContent==='正在精细分析…')notify();
         colonies=result.colonies;
         stats=result.stats;
@@ -154,7 +160,7 @@
         if(changed)baseCtx.putImageData(new ImageData(input.data,input.width,input.height),0,0);
         render(true);
       }
-    } catch { notify('图像分析失败，请重新载入图片或演示平板。'); }
+    } catch { if(!stream && beforeLive)cancelLive();notify('图像分析失败，请重新载入图片或演示平板。'); }
     finally { busy=false; $('viewer').setAttribute('aria-busy','false'); }
   }
 
@@ -189,7 +195,16 @@
           ctx.strokeStyle='#142031';ctx.lineWidth=2/scale;ctx.stroke();
           ctx.fillStyle='#76d9ff';ctx.fill?.();
         }
-        if(mode!=='dots')annotate(ctx,colonies.slice(0,10),null,1/scale,'top',base);
+        // Keep provisional labels off the image while framing.
+        if(mode!=='dots'){
+          ctx.beginPath();
+          for(const c of colonies.slice(0,5)){
+            const r=Math.max(c.radius,5/scale);
+            ctx.moveTo(c.x+r,c.y);ctx.arc(c.x,c.y,r,0,Math.PI*2);
+          }
+          ctx.strokeStyle='#183047';ctx.lineWidth=3/scale;ctx.stroke();
+          ctx.strokeStyle='#ffac61';ctx.lineWidth=1.6/scale;ctx.stroke();
+        }
       }
     }else{
       ctx.drawImage(base,0,0);
@@ -221,7 +236,7 @@
     if(box.top<0 || box.bottom>window.innerHeight)stage.scrollIntoView({block:'center'});
   };
   ColonyViewer.attach(plate,(from,to,ratio)=>{
-    if (!displayed) return;
+    if (!displayed || previewing) return;
     view.gesture(plate.getBoundingClientRect(),base.width,base.height,from,to,ratio);
     draw();
   },p=>{
@@ -408,7 +423,7 @@
     draw();
   }
   $('expand').onclick=()=>expand(!$('viewer').classList.contains('enlarged'));
-  document.addEventListener('keydown',e=>{if(e.key==='Escape') expand(false);});
+  document.addEventListener('keydown',e=>{if(e.key==='Escape'){if(stream || streamRequest || beforeLive)cancelLive();else expand(false);}});
   if(typeof ResizeObserver!=='undefined') new ResizeObserver(draw).observe(plate);
   else window.addEventListener('resize',draw);
   $('help').onclick=()=>$('guide').showModal(); $('closeHelp').onclick=()=>$('guide').close();
@@ -429,7 +444,7 @@
     return detail.width===size.width && detail.height===size.height ? preview : sample(detail);
   }
   function stopCamera(){
-    clearTimeout(timer);
+    clearTimeout(timer);burst.reset();previewResult=null;beforeLive=null;
     if(stream) stream.getTracks().forEach(track=>track.stop());
     stream=null; video.srcObject=null;streamRequest=false;
     $('camera').querySelector('span').textContent='开启相机';
@@ -524,24 +539,58 @@
 
   function showPreview(on){
     document.body.setAttribute('data-preview',String(on));
+    if(on){
+      $('liveState').textContent=automatic?'请将整皿对准镜头':'手动模式';
+      $('estimate').textContent='实时取景';
+      $('freezeLive').disabled=false;
+      $('autoLive').disabled=false;
+      $('cancelLive').focus?.();
+    }
     video.hidden=!on;
     $('csv').disabled=on || !colonies.length;
     $('png').disabled=on;
     $('density').disabled=on;
     $('batch').hidden=on || !publishedPhotos.length;
   }
-  function freeze(message=''){
-    let still;
+  function cancelLive(){
+    const prior=beforeLive;
+    generation++;revision++;queued=false;stopCamera();
+    if(!prior){showPreview(false);return;}
+    previewing=false;
+    frame=displayed=prior.frame;photos=publishedPhotos=prior.photos;
+    sourceName=publishedName=prior.name;
+    marks=prior.marks;history=prior.history;
+    $('filter').value=prior.filter;$('significance').value=prior.signal;
+    selected=prior.selected;pinned=!!selected;
+    showPreview(false);notify();
+    if(frame){
+      base.width=frame.width;base.height=frame.height;
+      baseCtx.putImageData(new ImageData(frame.data,frame.width,frame.height),0,0);
+      $('viewer').setAttribute('data-orientation',frame.height>frame.width?'portrait':'landscape');
+    }
+    $('camera').focus?.();
+    return requestAnalysis();
+  }
+  function freeze(message='',batch=null){
+    let still=batch?.[0].frame;
     // Capture synchronously while the track still owns its decoded frame.
     // Both sizing passes read from the video, never the downsampled overlay.
-    if(stream && video.readyState>=2 && video.videoWidth){
+    if(!batch && stream && video.readyState>=2 && video.videoWidth){
       try{still=pixels(video,video.videoWidth,video.videoHeight);}catch{}
     }
+    const prior=beforeLive;
     generation++;revision++;queued=false;stopCamera();
     video.hidden=true;
     if(still || previewing){
-      frame=still||displayed;sourceName='相机定格';
-      photos=[{frame,name:sourceName}];
+      frame=still||displayed;sourceName=batch?'自动定格':'相机定格';
+      photos=batch||[{frame,name:sourceName}];
+      photos[0].camera=true;
+      if(previewing){
+        beforeLive=prior;
+        $('liveState').textContent=batch?'正在匹配三帧红度…':'正在精细分析…';
+        $('freezeLive').disabled=true;
+        $('autoLive').disabled=true;
+      }
       // Hold the captured image on screen while waiting for the worker.
       if(still && previewing){
         const {left,top,scale}=rect();
@@ -549,6 +598,10 @@
         ctx.save();
         ctx.setTransform(plate.width/box.width,0,0,plate.height/box.height,left*plate.width/box.width,top*plate.height/box.height);
         ctx.clearRect(-left,-top,box.width,box.height);
+        if(batch){
+          capture.width=still.width;capture.height=still.height;
+          captureCtx.putImageData(still,0,0);
+        }
         ctx.drawImage(capture,0,0,base.width*scale,base.height*scale);
         ctx.restore();
       }
@@ -576,17 +629,32 @@
       const ended=()=>{if(token===generation)freeze('相机采集已结束，已保留最近的画面。');};
       for(const track of stream.getVideoTracks()) track.addEventListener('ended',ended,{once:true});
       await video.play();if(token!==generation)return;
+      beforeLive={frame:displayed,name:publishedName,photos:publishedPhotos,marks,history,selected,
+        filter:$('filter').value,signal:$('significance').value};
       photos=[];showPreview(true);
       ctx.clearRect(0,0,plate.width,plate.height);
       video.style.width='100%';video.style.height='100%';
       video.style.left='0';video.style.top='0';
       streamRequest=false;$('camera').querySelector('span').textContent='定格并关闭';
+      let stamp=-1;
       async function tick(){
         if(token!==generation) return;
         const started = performance.now();
         if(!busy && video.readyState>=2 && video.videoWidth){
+          const fresh=video.currentTime==null || video.currentTime!==stamp;
+          stamp=video.currentTime;
           sourceName='实时相机';frame=pixels(video,video.videoWidth,video.videoHeight,true);
+          // Both reads are synchronous, before the worker can introduce lag.
+          const still=automatic && fresh && burst.ready(started) ?
+            pixels(video,video.videoWidth,video.videoHeight) : null;
+          previewResult=null;
           await requestAnalysis();
+          if(token!==generation)return;
+          if(automatic && fresh && previewResult){
+            const next=burst.advance(ColonyCapture.quality(frame,previewResult),started,still);
+            $('liveState').textContent=next.message;
+            if(next.batch)return freeze('',next.batch);
+          }
         }
         if(token===generation) timer=setTimeout(()=>tick().catch(ended),Math.max(8,83-(performance.now()-started)));
       }
@@ -598,7 +666,15 @@
       }
     }
   }
-  $('camera').onclick=camera;
+  $('camera').onclick=$('retake').onclick=camera;
+  $('cancelLive').onclick=cancelLive;
+  $('freezeLive').onclick=()=>freeze();
+  $('autoLive').onclick=()=>{
+    automatic=!automatic;burst.reset();
+    $('autoLive').setAttribute('aria-pressed',String(automatic));
+    $('autoLive').textContent=automatic?'自动定格开':'自动定格关';
+    $('liveState').textContent=automatic?'请将整皿对准镜头':'手动模式';
+  };
   window.addEventListener('pagehide',()=>{if(stream||streamRequest)freeze();});
 
   function save(blob,extension) {
