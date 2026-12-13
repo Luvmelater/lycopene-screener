@@ -70,6 +70,26 @@
     return stats;
   }
 
+  // In-place upper median for unsorted tile samples. Some other callers
+  // explicitly need the sorted tails, so keep their sorting median separate.
+  function selectMiddle(values) {
+    let lo=0,hi=values.length-1;
+    const mid=values.length>>1;
+    while(lo<hi){
+      let i=lo,j=hi;
+      const pivot=values[(lo+hi)>>1];
+      while(i<=j){
+        while(values[i]<pivot)i++;
+        while(values[j]>pivot)j--;
+        if(i<=j){const t=values[i];values[i++]=values[j];values[j--]=t;}
+      }
+      if(mid<=j)hi=j;
+      else if(mid>=i)lo=i;
+      else break;
+    }
+    return values[mid];
+  }
+
   // Median tiles tolerate small objects. Interpolating their centres avoids seams.
   function background(data, w, h, size = 48, color = true) {
     const cols = Math.ceil(w / size), rows = Math.ceil(h / size);
@@ -87,9 +107,9 @@
             lights.push(light(data[p], data[p + 1], data[p + 2]));
           }
         }
-        if (color) red[ty * cols + tx] = median(reds);
-        if (color) rg[ty * cols + tx] = median(redGreens);
-        lum[ty * cols + tx] = median(lights);
+        if (color) red[ty * cols + tx] = selectMiddle(reds);
+        if (color) rg[ty * cols + tx] = selectMiddle(redGreens);
+        lum[ty * cols + tx] = selectMiddle(lights);
       }
     }
     function axis(n, step, count) {
@@ -164,7 +184,7 @@
         if (data[p+3]<240 || l<42 || l>226) continue;
         const warm=r-g>=6 && r-g<=24 && r-b>=8 && r-b<=56 && g-b<=1.8*(r-g);
         if (!warm && Math.max(r,g,b)-Math.min(r,g,b)>36) continue;
-        const [lx,rx,fx]=bg.xs[x];
+        const col=bg.xs[x], lx=col[0], rx=col[1], fx=col[2];
         const a=ty*bg.cols+lx, c=by*bg.cols+lx, k=rx-lx;
         const local=(1-fy)*((1-fx)*bg.lum[a]+fx*bg.lum[a+k])+fy*((1-fx)*bg.lum[c]+fx*bg.lum[c+k]);
         const d=l-local;
@@ -203,7 +223,7 @@
         const q=queue[j], dx=q%w-x, dy=Math.floor(q/w)-y;
         xx+=dx*dx; xy+=dx*dy; yy+=dy*dy;
         if (dx*dx+dy*dy<=coreR2) {
-          core.push(q);
+          if (!cfg.compact) core.push(q);
           rs.push(data[q*4]); gs.push(data[q*4+1]); bs.push(data[q*4+2]);
         }
       }
@@ -241,13 +261,13 @@
       let overlap=false;
       for (let j=0; j<initial; j++) {
         const c=colonies[j];
-        if (Math.hypot(c.x-x,c.y-y)<c.radius+radius) {overlap=true;break;}
+        if ((c.x-x)**2+(c.y-y)**2<(c.radius+radius)**2) {overlap=true;break;}
       }
       if (overlap) continue;
       // A yellow cast raises R-G as well as G-B. Use central pixels for
       // this weak signal and avoid amplifying single counts in deep shade.
       const score=100*((r-g)-0.32*Math.max(-3,g-b)-0.22*localRG)/Math.max(140,center+35);
-      const sampling={kind:'pale',coreRadius:Math.sqrt(coreR2),pixels:Int32Array.from(core),
+      const sampling=cfg.compact?undefined:{kind:'pale',coreRadius:Math.sqrt(coreR2),pixels:Int32Array.from(core),
         footprint:queue.slice(0,area)};
       colonies.push({x,y,area,radius,circularity,xmin,xmax,ymin,ymax,rgb,score,sampling});
     }
@@ -446,20 +466,41 @@
     // Scale the search with the observed dish, not the phone's frame.
     // Keep a margin inside the plastic rim, also on oblique views.
     const threshold=cfg.threshold*0.40;
-    for (const r of new Set([0.0045,0.0075,0.009,0.011,0.015].map(f=>Math.max(1,Math.round(size*f))))) {
-      const outer=2*r+1;
-      for (let y=y0+outer;y<y1-outer;y++) for (let x=x0+outer;x<x1-outer;x++) {
-        const i=y*stride+x-origin;
-        if (distance(x,y)>0.93**2) continue;
-        const dl=mean(lum,i,r)-mean(lum,i,outer);
-        const dc=mean(tint,i,r)-mean(tint,i,outer);
-        response[i]=Math.max(Math.abs(dl),dc*0.88);
+    // Cache the exact inclusive span of each ellipse row for all scales.
+    // Keep the original boundary comparisons even at sub-pixel tangencies.
+    const left=new Int32Array(h), right=new Int32Array(h);
+    for(let y=y0;y<y1;y++){
+      let a=x0,b=x1;
+      while(a<b && distance(a,y)>0.93**2)a++;
+      while(b>a && distance(b-1,y)>0.93**2)b--;
+      left[y]=a;right[y]=b;
+    }
+    const radii=new Set([0.0045,0.0075,0.009,0.011,0.015].map(f=>Math.max(1,Math.round(size*f))));
+    for (const r of radii) {
+      // Hoist rectangle offsets and areas. Preserve operation order, including
+      // the Float32 rounding before peak comparisons and the original ties.
+      const outer=2*r+1, area=outer**2, surround=(2*outer+1)**2;
+      const tl=-r*stride-r, tr=tl+outer, bl=tl+outer*stride, br=bl+outer;
+      const a=-outer*stride-outer, b=a+2*outer+1, c=a+(2*outer+1)*stride, d=c+2*outer+1;
+      for (let y=y0+outer;y<y1-outer;y++) {
+        const start=Math.max(left[y],x0+outer),end=Math.min(right[y],x1-outer);
+        const row=y*stride-origin;
+        for(let i=row+start;i<row+end;i++){
+          const dl=(lum[i+br]-lum[i+bl]-lum[i+tr]+lum[i+tl])/area-
+            (lum[i+d]-lum[i+c]-lum[i+b]+lum[i+a])/surround;
+          const dc=(tint[i+br]-tint[i+bl]-tint[i+tr]+tint[i+tl])/area-
+            (tint[i+d]-tint[i+c]-tint[i+b]+tint[i+a])/surround;
+          response[i]=Math.max(Math.abs(dl),dc*0.88);
+        }
       }
-      for (let y=y0+outer;y<y1-outer;y++) for (let x=x0+outer;x<x1-outer;x++) {
-        const i=y*stride+x-origin, v=response[i];
-        if (v<threshold*0.55 || v<response[i-1] || v<=response[i+1] || v<response[i-stride] || v<=response[i+stride] ||
+      for (let y=y0+outer;y<y1-outer;y++) {
+        const start=Math.max(left[y],x0+outer),end=Math.min(right[y],x1-outer);
+        for (let x=start;x<end;x++) {
+          const i=y*stride+x-origin, v=response[i];
+          if (v<threshold*0.55 || v<response[i-1] || v<=response[i+1] || v<response[i-stride] || v<=response[i+stride] ||
             v<response[i-stride-1] || v<response[i-stride+1] || v<response[i+stride-1] || v<response[i+stride+1]) continue;
-        candidates.push({x,y,r,v});
+          candidates.push({x,y,r,v});
+        }
       }
     }
     // Inspect the strongest local maxima first. Mark occupied disks only
@@ -467,6 +508,9 @@
     candidates.sort((a,b)=>b.v-a.v);
     const colonies=[], taken=new Uint8Array(n);
     const directions=Array.from({length:16},(_,i)=>[Math.cos(i*Math.PI/8),Math.sin(i*Math.PI/8)]);
+    const offsetsByDistance=Array.from({length:Math.round(2.6*Math.max(...radii)+1)+1},
+      (_,d)=>directions.map(([u,v])=>Math.round(d*u)+stride*Math.round(d*v)));
+    const lights=new Float64Array(16),colors=new Float64Array(16),scratch=new Float64Array(16);
     for (const {x,y,r,v} of candidates) {
       const i=y*stride+x-origin;
       if (taken[i] || taken[i-r] || taken[i+r] || taken[i-r*stride] || taken[i+r*stride]) continue;
@@ -474,10 +518,15 @@
       if (x-ring-s<x0 || x+ring+s>=x1 || y-ring-s<y0 || y+ring+s>=y1) continue;
       const l=mean(lum,i,s), t=mean(tint,i,s);
       if (t<3 || t>58 || l<60 || l>225 || data[4*(y*w+x)+3]<240) continue;
-      const offsets=directions.map(([u,v])=>Math.round(ring*u)+stride*Math.round(ring*v));
-      const lights=offsets.map(o=>mean(lum,i+o,s));
-      const colors=offsets.map(o=>mean(tint,i+o,s));
-      const dl=l-median(lights.slice()), dc=t-median(colors.slice());
+      const offsets=offsetsByDistance[ring];
+      for(let j=0;j<16;j++){
+        lights[j]=mean(lum,i+offsets[j],s);
+        colors[j]=mean(tint,i+offsets[j],s);
+      }
+      scratch.set(lights);
+      const dl=l-selectMiddle(scratch);
+      scratch.set(colors);
+      const dc=t-selectMiddle(scratch);
       const color=dc*0.88>Math.abs(dl);
       const strength=color?dc:Math.abs(dl);
       if (strength<threshold || strength<0.84*v || dc< -5 || (dl<0 && dc<0 && t<12)) continue;
@@ -489,10 +538,10 @@
       // Estimate the half-contrast radius on 16 rays. Limit the effect of
       // a few rays running into a neighboring spot on a crowded plate.
       const radii=[];
-      for (const [u,v] of directions) {
+      for (let j=0;j<16;j++) {
         let d=1;
         for (;d<ring;d++) {
-          const q=i+Math.round(d*u)+stride*Math.round(d*v);
+          const q=i+offsetsByDistance[d][j];
           if ((center-mean(color?tint:lum,q,s))*sign>=strength*0.5) break;
         }
         radii.push(d-0.5);
@@ -542,7 +591,7 @@
       const glare=lights.some(v=>v>228) || Math.max(...lights)-Math.min(...lights)>65;
       const edge=distance(x,y)>0.78**2;
       const {score,backgroundWeight}=fieldRedness(data,w,h,x,y,radius,core);
-      const sampling={kind:'field',coreRadius:Math.sqrt(coreR2),windowRadius:r,pixels:Int32Array.from(core)};
+      const sampling=cfg.compact?undefined:{kind:'field',coreRadius:Math.sqrt(coreR2),windowRadius:r,pixels:Int32Array.from(core)};
       colonies.push({x,y,radius,area,circularity,rgb,score,backgroundWeight,penalty:0,edge,glare,sampling,xmin:Math.ceil(x-radius),xmax:Math.floor(x+radius),
         ymin:Math.ceil(y-radius),ymax:Math.floor(y+radius)});
     }
@@ -559,7 +608,11 @@
   // Large photos get a second draw from the original when a complete pale
   // plate is visible. Keep previous sampling for close-ups and dense crops.
   function analysisSize(w,h,live=false,preview=null) {
-    const cap=live ? 1600 : preview && findDish(preview) ? 2048 : 1344;
+    // Retain the historical 1600 px input for reproducible accuracy runs.
+    return scaledSize(w,h,live ? 1600 : preview && findDish(preview) ? 2048 : 1344);
+  }
+  function previewSize(w,h) { return scaledSize(w,h,800); }
+  function scaledSize(w,h,cap) {
     const scale=Math.min(1,cap/Math.max(w,h));
     return {width:Math.max(1,Math.round(w*scale)),height:Math.max(1,Math.round(h*scale))};
   }
@@ -569,12 +622,13 @@
       throw new TypeError('需要完整的 RGBA 图像');
     }
     const cfg = { ...defaults, ...options };
+    if (cfg.preview) cfg.compact=true;
     if (['auto','field','dense'].includes(cfg.scene)) {
       const frame={data,width:w,height:h}, dish=findDish(frame);
       if (dish) {
         const colonies=fieldSpots(frame,dish,cfg);
         colonies.sort((a,b)=>a.ymin-b.ymin || a.xmin-b.xmin);
-        return rank(colonies,[]);
+        return rank(colonies,[],cfg,dish);
       }
     }
     const n = w * h, mask = new Uint8Array(n), delta = new Float32Array(n);
@@ -583,8 +637,10 @@
       const [top, bottom, fy] = bg.ys[y];
       for (let x = 0; x < w; x++) {
         const i = y * w + x, p = i * 4, r = data[p], g = data[p+1], b = data[p+2];
-        if (data[p+3] < 240) continue;
-        const [left, right, fx] = bg.xs[x];
+        // Reject pixels that cannot pass any of the three foreground gates
+        // before interpolating three independent backgrounds.
+        if (data[p+3] < 240 || r-g < Math.min(9,cfg.threshold) || r-b<4 || Math.min(r,g,b)>223) continue;
+        const col=bg.xs[x], left=col[0], right=col[1], fx=col[2];
         const a = top * bg.cols + left, c = bottom * bg.cols + left;
         const k = right - left;
         const tl = (1 - fy) * (1 - fx), tr = (1 - fy) * fx;
@@ -594,7 +650,7 @@
         const localRG = tl * bg.rg[a] + tr * bg.rg[a+k] + bl * bg.rg[c] + br * bg.rg[c+k];
         const l = light(r, g, b);
         // Bright, near-neutral specular pixels do not vote on colour or seed an object.
-        if ((Math.min(r,g,b) > 223 || (l - localL > 24 && Math.max(r,g,b)-Math.min(r,g,b) < 19))) continue;
+        if (l - localL > 24 && Math.max(r,g,b)-Math.min(r,g,b) < 19) continue;
         // A low blue channel alone makes yellow agar look red. Require a
         // corresponding rise in red over green, both relative to the local agar.
         delta[i] = Math.min(redness(r, g, b) - localRed, (redGreen(r, g, b) - localRG) / 0.9);
@@ -687,12 +743,12 @@
       for (let j = 0; j < area; j++) {
         const q = queue[j];
         if (!valid[q]) continue;
-        core.push(q);
+        if (!cfg.compact) core.push(q);
         scores.push(delta[q]); rs.push(data[q*4]); gs.push(data[q*4+1]); bs.push(data[q*4+2]);
       }
       // Copy before flood() reuses queue. Filled holes belong only to the footprint.
-      const footprint=queue.slice(0,area);
-      const sampling={kind:'pigment',footprint,coreRadius:null,
+      const footprint=cfg.compact?null:queue.slice(0,area);
+      const sampling=cfg.compact?undefined:{kind:'pigment',footprint,coreRadius:null,
         pixels:votes===area?footprint:Int32Array.from(core)};
       colonies.push({ ...shape, sampling, score: median(scores), rgb: [median(rs), median(gs), median(bs)] });
     }
@@ -700,20 +756,26 @@
       addPale(data, w, h, cfg, colonies, mask, queue, flood);
       colonies.sort((a,b) => a.ymin - b.ymin || a.xmin - b.xmin);
     }
-    return rank(colonies,rejected);
+    return rank(colonies,rejected,cfg,null);
   }
 
-  function rank(colonies,rejected) {
+  function rank(colonies,rejected,cfg,dish) {
     // Spatial IDs are independent of redness rank within this frame.
     colonies.forEach((c, i) => { c.id = i+1; });
     colonies.sort((a,b) => b.score-a.score || a.id-b.id);
     colonies.forEach((c,i) => { c.rank = i+1; });
-    return { colonies, rejected, stats:plateStats(colonies) };
+    if (cfg.preview) {
+      // Live overlays need only geometry, order and a total. Avoid structured
+      // cloning hundreds of score records, masks and significance values.
+      return {count:colonies.length,colonies:colonies.map(({x,y,radius,id,rank})=>({x,y,radius,id,rank}))};
+    }
+    if (cfg.compact) return {dish,colonies:colonies.map(({x,y,id,score})=>({x,y,id,score}))};
+    return { colonies, rejected, stats:plateStats(colonies), dish };
   }
   function workerSource() {
     return "(" + installDetector.toString() + ")();\nself.onmessage=({data})=>self.postMessage(ColonyDetector.detect(data.frame,data.config));";
   }
-  const api = { findDish, detect, analysisSize, defaults, presets, redness, workerSource, plateStats, screening };
+  const api = { previewSize, findDish, detect, analysisSize, defaults, presets, redness, workerSource, plateStats, screening };
   if (typeof module === 'object' && module.exports) module.exports = api;
   else globalThis.ColonyDetector = api;
 })();

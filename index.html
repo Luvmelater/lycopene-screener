@@ -2,29 +2,34 @@
 <html lang="zh-CN">
 <head>
 <meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
-<meta name="theme-color" content="#f4f6fa"><title>LycoScope · 菌落筛选工作台</title>
+<meta name="theme-color" content="#eff3f3"><title>LycoScope · 菌落筛选工作台</title>
 <link rel="manifest" href="./manifest.webmanifest">
 <link rel="icon" type="image/png" href="./icon-192.png">
 <link rel="apple-touch-icon" href="./icon-192.png">
 <link rel="stylesheet" href="./style.css">
-<script src="./detector.js" defer></script><script src="./demo.js" defer></script><script src="./results.js" defer></script><script src="./distribution.js" defer></script><script src="./viewer.js" defer></script><script src="./app.js" defer></script>
+<script src="./detector.js" defer></script><script src="./fusion.js" defer></script><script src="./demo.js" defer></script><script src="./results.js" defer></script><script src="./distribution.js" defer></script><script src="./viewer.js" defer></script><script src="./app.js" defer></script>
 </head>
 <body>
 <header class="topbar"><div class="navwrap">
   <div class="brand"><span class="brand-icon"><svg viewBox="0 0 36 36" aria-hidden="true"><circle cx="18" cy="18" r="11.2" fill="none" stroke="white" stroke-width="1.8"/><circle cx="15" cy="14" r="3" fill="white"/><circle cx="22" cy="19" r="2.4" fill="white"/><circle cx="15" cy="22" r="1.8" fill="white"/></svg></span>LycoScope</div>
-  <span class="workspace"><i data-icon="layout"></i>分析工作台</span>
-  <div class="navright"><span class="local"><b></b> 本地分析</span><button id="help" class="help" aria-label="使用说明"><i data-icon="help"></i></button></div>
+  <h1>菌落筛选工作台</h1>
+  <div class="navright"><span class="local"><b></b> 本地分析</span><button id="theme" class="help" aria-label="深色模式"><i data-icon="theme"></i></button><button id="help" class="help" aria-label="使用说明"><i data-icon="help"></i></button></div>
 </div></header>
 <main>
-  <div class="intro"><div><h1>菌落筛选工作台</h1><p>点选菌落查看原图细节，按校正红度依次复核。</p></div>
+  <div class="intro">
     <div class="actions">
       <button id="takePhoto" class="btn primary"><i data-icon="photo"></i>拍照识别</button>
       <button id="upload" class="btn"><i data-icon="image"></i>选择图片</button>
       <button id="camera" class="btn"><i data-icon="camera"></i><span>开启相机</span></button>
+      <button id="fusion" class="btn" title="选择 2–4 张同皿照片" aria-label="多张同皿融合分析"><i data-icon="layers"></i>同皿融合</button>
     </div>
+    <span class="hint">同皿融合支持 2–4 张照片，第一张为主图</span>
   </div>
+  <div id="batch" hidden><span id="fusionStatus"></span><div><button id="addView" class="textbtn"><i data-icon="plus"></i>添加同皿照片</button><button class="textbtn" id="single">仅看主图</button></div></div>
+  <input type="file" id="multi" accept="image/*" multiple hidden>
+  <input type="file" id="extra" accept="image/*" multiple hidden>
   <input type="file" id="photo" accept="image/*" capture="environment" hidden>
-  <input type="file" id="file" accept="image/*" hidden><video id="video" muted playsinline hidden></video>
+  <input type="file" id="file" accept="image/*" multiple hidden>
   <div id="notice" role="status" hidden></div>
   <div class="columns">
     <div class="leftcol">
@@ -43,6 +48,7 @@
         </div>
         <div class="sourceplate"><span id="source">合成演示平板</span><span id="resolution"></span></div>
         <div class="stage" id="stage">
+          <video id="video" muted playsinline hidden></video>
           <canvas id="plate" width="800" height="510" aria-label="点选菌落，双指缩放，放大后拖动平移。也可从排名选择。"></canvas>
           <div class="dropveil" aria-hidden="true"><i data-icon="upload"></i>松开以分析图片</div>
         </div>
@@ -55,6 +61,7 @@
             <button id="plus" aria-label="放大选中区域"><i data-icon="plus"></i></button>
           </div>
         </div>
+        <div class="liveNote"><strong id="estimate"></strong>定格后显示完整排名与统计</div>
         <div class="plateSummary">
           <span id="plateStats"></span>
           <span class="signals"><span><i class="key redRing"></i>显著偏红 <b id="redCount"></b></span><span><i class="key whiteRing"></i>显著偏白 <b id="whiteCount"></b></span></span>
@@ -63,20 +70,21 @@
           <button id="focusSpot" title="定位并放大" aria-label="定位并放大当前菌落" aria-describedby="sampleKey"><canvas id="loupe" width="330" height="330"></canvas></button>
           <div class="measure">
             <div class="detailhead"><strong id="detailRank"></strong><span id="identity"></span><span id="state"></span></div>
-            <div id="measurements"></div>
+            <div id="measurements"></div><div id="consistency" hidden></div>
           </div>
           <div id="sampleKey"></div>
           <div id="details" aria-live="polite" aria-atomic="true"></div>
           <p id="contrastNote" role="status" hidden></p>
-          <figure id="distribution" aria-label="整皿红度分布"></figure>
+
         </div>
         <div class="triage">
-          <button id="pick" class="btn primary"><i data-icon="check"></i><span>已挑取</span></button>
+          <button id="pick" class="btn primary"><i data-icon="check"></i><span>记录挑取</span></button>
           <button id="exclude" class="btn"><i data-icon="close"></i><span>排除</span></button>
           <button id="next" class="btn">下一颗<i data-icon="next"></i></button>
           <button id="undo" class="help" title="撤销上一步" aria-label="撤销上一步"><i data-icon="undo"></i></button>
         </div>
         <div id="progress" role="status"></div>
+        <figure id="distribution" aria-label="整皿红度分布"></figure>
       </section>
       <details class="panel settings">
         <summary><i data-icon="sliders"></i>检测参数</summary>
@@ -106,11 +114,13 @@
 </main>
 <dialog id="guide"><div class="panelhead"><h2>使用说明</h2><button id="closeHelp" class="help" aria-label="关闭"><i data-icon="close"></i></button></div><div class="guidebody">
   <h3>拍照与取图</h3><p>点“拍照识别”，拍下培养皿并确认使用照片，即可查看排名。已有照片可点“选择图片”，电脑上也可将图片拖入页面。</p>
-  <h3>实时预览</h3><p>通过 HTTPS 或在电脑本机通过 localhost 打开时，可点“开启相机”并允许访问。点“定格并关闭”可保留最近一次分析的画面。</p>
+  <h3>多张同皿融合分析</h3><p>选择同一培养皿的 2–4 张完整照片，也可打开一张后点“添加同皿照片”。第一张是主图，其他照片按点位自动旋转配准。正角为顺时针。匹配不足或方向不明确的照片会跳过。</p>
+  <p>每颗取匹配红度的中位数，分差为最高与最低分之差。匹配数包含主图，分母为所选总数。仅在主图检出的菌落保留原分。坐标、放大镜与 RGB 均来自主图。请选择同一场景，避免混入不同培养皿。</p>
+  <h3>实时预览</h3><p>通过 HTTPS 或在电脑本机通过 localhost 打开时，可点“开启相机”并允许访问。点“定格并关闭”可保留当前画面并自动精细分析。预览仅估算数量和位置，定格后再查看分数、记录与导出。</p>
   <h3>场景与标注</h3><p>自动识别会在找到浅色培养皿时按皿的大小检测明暗两类菌落。手持远拍时可试“浅色整皿”，保留更小、更淡的目标。橙红整皿只看有明显色差的区域，局部近照允许更大目标，密集小点保留更小目标。切换场景会重设检测参数。默认标出全部位置并为前十编号，也可只标前十、显示圆点或全部编号，点眼睛看原图。橙色为前三，蓝色为其他。</p>
   <h3>调整检测</h3><p>提高对比阈值可减少背景误检。面积以分析图像像素计。提高最小圆度可排除更多细长或粘连的区域。</p>
   <h3>放大镜</h3><p>青色实线标出检测半径。连通区域同时显示等面积圆和实际像素轮廓。黄色虚线沿参与红度计算的像素边缘绘制，重合处黄青相间。色素模式使用全部有效前景，填补的反光孔不计分。浅色模式只取中心范围内的有效像素。外围背景校正点不在黄线内。</p>
-  <h3>红度与复拍</h3><p>浅色整皿比较核心与周围琼脂的红绿、红蓝通道比值。背景不均或有效采样不足时，分数向整皿中位数收缩。靠近皿边或有反光时请查看放大镜。不同照片的分数不能直接比较。</p>
+  <h3>红度与复拍</h3><p>浅色整皿比较核心与周围琼脂的红绿、红蓝通道比值。背景不均或有效采样不足时，分数向整皿中位数收缩。靠近皿边或有反光时请查看放大镜。不同培养皿的分数不能直接比较。</p>
   <p>整皿稳健尺度 σ ≤ 1 分时提示低对比度。第 10 与第 20 名相差不足 2 分时提示前十边界接近。两项提示仅描述本图分差，不能判定整皿颜色完全一致。</p>
   <h3>怎么看红度分布</h3><p>越往右越红，柱子越高，落在这段红度内的菌落越多。蓝点标出当前菌落，虚线是整皿中位数。紫色和粉色区域分别表示显著偏白和显著偏红。偏白指相对红度低。百分比按整皿实测值比较，同分不算更红或更白。</p>
   <h3>怎么看显著性</h3><p>双侧 p 越小，说明按正态近似，出现这么大或更大偏差的情况越少见，偏红和偏白都算。q 是对整皿所有 p 值做 BH 多重比较校正后的参考值。两者都不能直接说明产量差异。</p>

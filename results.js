@@ -11,12 +11,15 @@
       const detector=globalThis.ColonyDetector || require('./detector.js');
       stats=detector.plateStats(colonies);
     }
-    const header = '排名,菌落编号,X_px,Y_px,面积_px2,圆度,校正红度,R,G,B,图宽_px,图高_px,状态,显著性,稳健z,双侧p,BH_q,整皿N,整皿中位数,MAD,稳健σ,尺度方法,显著偏红数,显著偏白数,边缘反光扣分,采样像素数';
+    const views=colonies[0]?.viewScores?.length;
+    const extra=views?',匹配张数,所选张数,红度极差,'+Array.from({length:views},(_,i)=>'图'+(i+1)+'红度').join(','):'';
+    const header = '排名,菌落编号,X_px,Y_px,面积_px2,圆度,校正红度,R,G,B,图宽_px,图高_px,状态,显著性,稳健z,双侧p,BH_q,整皿N,整皿中位数,MAD,稳健σ,尺度方法,显著偏红数,显著偏白数,边缘反光扣分,采样像素数'+extra;
     const records = colonies.map(c => [
       c.rank, formatId(c), c.x.toFixed(2), c.y.toFixed(2), c.area,
       c.circularity.toFixed(4), c.score.toFixed(3), ...c.rgb, width, height, statusText(c),
       significanceText(c), c.z, c.p, c.q, stats.n, stats.median, stats.mad, stats.sigma,
-      stats.method, stats.red, stats.white, c.penalty||0, c.sampling?.pixels.length
+      stats.method, stats.red, stats.white, c.penalty||0, c.sampling?.pixels.length,
+      ...(views?[c.views,views,c.spread,...c.viewScores]:[])
     ].join(','));
     return '\uFEFF' + [header, ...records].join('\r\n');
   }
@@ -113,6 +116,10 @@
     const {width, height} = bounds;
     const boxes = [];
     const visible=mode==='top' ? colonies.filter(c=>c.rank<=10 || c.id===selectedId || c.status) : colonies;
+    // In a dense overview keep collision checks bounded to the important
+    // markers. Hundreds of tiny, unnumbered points leave no fully empty slot.
+    const dense=visible.length>150;
+    const obstacles=dense?visible.filter(p=>p.rank<=10 || p.id===selectedId):visible;
     // Prioritize legibility over painting every object in the overview.
     for (let i = visible.length - 1; i >= 0; i--) {
       const c = visible[i], selected = c.id===selectedId;
@@ -155,16 +162,22 @@
       const bh = Math.min(height,16*scale);
       // Keep the overview labels off nearby centers and badges. Bound the
       // search cost when displaying hundreds of ranks during a pinch.
-      let bx,by;
+      let bx,by,best=Infinity;
       for (const [dx,dy] of [[1,-1],[-1,-1],[1,1],[-1,1]]) {
         const x=clamp(c.x+dx*radius*0.7-(dx<0?bw:0),0,width-bw);
         const y=clamp(c.y+dy*radius*0.7-(dy<0?bh:0),0,height-bh);
-        if (bx===undefined) { bx=x; by=y; }
-        if (visible.length>150) break;
-        if (boxes.some(b=>x<b.bx+b.bw && x+bw>b.bx && y<b.by+b.bh && y+bh>b.by)) continue;
-        if (visible.some(p=>p.x+p.radius>x && p.x-p.radius<x+bw && p.y+p.radius>y && p.y-p.radius<y+bh && p!==c)) continue;
-        bx=x; by=y;
-        break;
+        if(dense && (mode==='all' || !numbered)){bx=x;by=y;break;}
+        let loss=0;
+        for(const b of boxes){
+          if(x<b.bx+b.bw && x+bw>b.bx && y<b.by+b.bh && y+bh>b.by)loss+=100;
+        }
+        for(const p of obstacles){
+          if(p===c)continue;
+          const r=p.radius+(p.id===selectedId?6:2)*scale;
+          if(p.x+r>x && p.x-r<x+bw && p.y+r>y && p.y-r<y+bh)loss+=p.rank<=10?10:1;
+        }
+        if(loss<best){bx=x;by=y;best=loss;}
+        if(!loss)break;
       }
       context.fillStyle = c.status || top ? color : '#183957';
       context.fillRect(bx, by, bw, bh);

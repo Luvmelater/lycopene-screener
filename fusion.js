@@ -1,0 +1,188 @@
+// Registration uses only spatial coordinates. Scores, ID numbers and ranks
+// enter after a one-to-one mapping to the primary image has been established.
+(function installFusion(){
+  'use strict';
+  const detector=typeof module==='object'?require('./detector.js'):globalThis.ColonyDetector;
+  const rad=Math.PI/180;
+  function canonical({dish,colonies}){
+    if(dish){
+      // Positive symmetric square root of the fitted conic. Unlike principal
+      // axes this does not flip or swap axes when a dish is nearly circular.
+      const {a,b,c}=dish,s=Math.sqrt(a*c-b*b),k=Math.sqrt(a+c+2*s);
+      return colonies.map(p=>{
+        const x=p.x-dish.x,y=p.y-dish.y;
+        return {x:((a+s)*x+b*y)/k,y:(b*x+(c+s)*y)/k};
+      });
+    }
+    // Component mode has no trustworthy rim. Use the centroid and RMS
+    // spread of the cloud, then estimate residual scale during registration.
+    const mean=f=>colonies.reduce((sum,p)=>sum+f(p),0)/colonies.length;
+    const x=mean(p=>p.x),y=mean(p=>p.y);
+    const scale=Math.sqrt(2*mean(p=>(p.x-x)**2+(p.y-y)**2));
+    return colonies.map(p=>({x:(p.x-x)/scale,y:(p.y-y)/scale}));
+  }
+
+  function mapPoint(p,m){
+    const {x,y}=p,w=m[6]*x+m[7]*y+1;
+    return {x:(m[0]*x+m[1]*y+m[2])/w,y:(m[3]*x+m[4]*y+m[5])/w};
+  }
+
+  // For each rotation, find a coherent translation peak. A spatial hash
+  // restricts voting to nearby points rather than the Cartesian product.
+  function seeds(raw,ref){
+    const step=.014,side=25,mid=312,cell=step*12;
+    const key=(x,y)=>x+128*y;
+    const bins=new Uint16Array(side*side),grid=new Map(),votes=[];
+    for(const p of ref){
+      const k=key(Math.floor(p.x/cell),Math.floor(p.y/cell));
+      if(!grid.has(k))grid.set(k,[]);
+      grid.get(k).push(p);
+    }
+    for(let deg=0;deg<360;deg+=2){
+      const co=Math.cos(deg*rad),si=Math.sin(deg*rad);
+      bins.fill(0);
+      for(const p of raw){
+        const x=co*p.x-si*p.y,y=si*p.x+co*p.y;
+        const col=Math.floor(x/cell),row=Math.floor(y/cell);
+        for(let v=row-1;v<=row+1;v++)for(let u=col-1;u<=col+1;u++){
+          const nearby=grid.get(key(u,v));
+          if(!nearby)continue;
+          for(const q of nearby){
+            const dx=Math.round((q.x-x)/step),dy=Math.round((q.y-y)/step);
+            if(Math.abs(dx)<=12 && Math.abs(dy)<=12)bins[mid+dx+side*dy]++;
+          }
+        }
+      }
+      let best=0,dx=0,dy=0;
+      for(let j=-11;j<=11;j++)for(let i=-11;i<=11;i++){
+        const k=mid+i+j*side;
+        let n=bins[k];
+        for(let t=k-side;t<=k+side;t+=side)n+=bins[t-1]+bins[t]+bins[t+1];
+        if(n>best){best=n;dx=i*step;dy=j*step;}
+      }
+      votes.push({deg,best,m:[co,-si,dx,si,co,dy,0,0]});
+    }
+    const peaks=[];
+    for(const vote of votes.sort((a,b)=>b.best-a.best)){
+      if(peaks.every(p=>Math.cos((p.deg-vote.deg)*rad)<.99))peaks.push(vote);
+      if(peaks.length===3)break;
+    }
+    return peaks;
+  }
+
+  function mutual(points,ref,limit){
+    const near=new Int32Array(points.length).fill(-1),back=new Int32Array(ref.length).fill(-1);
+    const dist=new Float64Array(points.length).fill(limit*limit);
+    const reverse=new Float64Array(ref.length).fill(limit*limit);
+    for(let i=0;i<points.length;i++){
+      const {x,y}=points[i];
+      for(let j=0;j<ref.length;j++){
+        const dx=x-ref[j].x;
+        if(Math.abs(dx)>limit)continue;
+        const d=dx*dx+(y-ref[j].y)**2;
+        if(d<dist[i]){dist[i]=d;near[i]=j;}
+        if(d<reverse[j]){reverse[j]=d;back[j]=i;}
+      }
+    }
+    const matches=[];
+    near.forEach((j,i)=>{if(j>=0 && back[j]===i)matches.push({i,j,error:Math.sqrt(dist[i])});});
+    return matches;
+  }
+
+  // Weighted least squares with pivoting. Start with a similarity transform,
+  // introducing perspective only when sufficiently constrained by inliers.
+  function fit(raw,ref,matches,limit,projective){
+    const size=projective?8:4,M=Array.from({length:size},()=>new Float64Array(size+1));
+    function add(row,w){
+      for(let i=0;i<size;i++)for(let j=0;j<=size;j++)M[i][j]+=w*row[i]*row[j];
+    }
+    for(const {i,j,error} of matches){
+      const {x,y}=raw[i],{x:u,y:v}=ref[j],w=1-.75*(error/limit)**2;
+      if(projective){
+        add([x,y,1,0,0,0,-u*x,-u*y,u],w);
+        add([0,0,0,x,y,1,-v*x,-v*y,v],w);
+      }else{
+        add([x,-y,1,0,u],w);
+        add([y,x,0,1,v],w);
+      }
+    }
+    for(let i=0;i<size;i++){
+      let p=i;
+      for(let j=i+1;j<size;j++)if(Math.abs(M[j][i])>Math.abs(M[p][i]))p=j;
+      [M[i],M[p]]=[M[p],M[i]];
+      const divisor=M[i][i];
+      if(Math.abs(divisor)<1e-8)return null;
+      for(let j=i;j<=size;j++)M[i][j]/=divisor;
+      for(let k=0;k<size;k++)if(k!==i){
+        const f=M[k][i];
+        for(let j=i;j<=size;j++)M[k][j]-=f*M[i][j];
+      }
+    }
+    const params=M.map(row=>row[size]);
+    if(projective)return params;
+    const [a,b,c,d]=params;
+    return [a,-b,c,b,a,d,0,0];
+  }
+
+  function register(primary,other){
+    const n=Math.min(primary.colonies.length,other.colonies.length);
+    const fail=reason=>({accepted:false,reason,matches:[]});
+    if(n<6)return fail('可匹配点不足');
+    if(!!primary.dish!==!!other.dish)return fail('检测模式不同');
+    const raw=canonical(other),ref=canonical(primary);
+    if(!raw.concat(ref).every(p=>Number.isFinite(p.x+p.y)))return fail('点位退化');
+    const candidates=[];
+    for(const seed of seeds(raw,ref)){
+      let m=seed.m;
+      for(const cap of [.042,.036,.033,.03,.026,.021,.017,.013,.01,.008]){
+        const pairs=mutual(raw.map(p=>mapPoint(p,m)),ref,cap);
+        if(pairs.length<5)break;
+        const next=fit(raw,ref,pairs,cap,pairs.length>=30 && cap<=.036);
+        if(!next)break;
+        m=next;
+      }
+      const scale=Math.sqrt(m[0]*m[4]-m[1]*m[3]);
+      if(!(scale>.75 && scale<1.3) || Math.hypot(m[6],m[7])>.32)continue;
+      const matches=mutual(raw.map(p=>mapPoint(p,m)),ref,.009);
+      const angle=(Math.atan2(m[3]-m[1],m[0]+m[4])/rad+360)%360;
+      candidates.push({matches,angle,scale,matrix:m});
+    }
+    const [best,second]=candidates.sort((a,b)=>b.matches.length-a.matches.length);
+    if(!best || best.matches.length<Math.max(6,n*.36))return fail('匹配不足');
+    if(second && second.matches.length>=best.matches.length*.9)return fail('旋转方向不明确');
+    return {...best,accepted:true};
+  }
+
+  function fuse(views){
+    if(views.length<2 || views.length>4)throw new RangeError('请选择 2–4 张同皿照片');
+    const [primary,...others]=views;
+    const colonies=primary.colonies.map(c=>({...c,viewScores:[c.score,...others.map(()=>null)]}));
+    const registrations=others.map((other,index)=>{
+      const {matches,...info}=register(primary,other);
+      for(const {i,j} of matches)colonies[j].viewScores[index+1]=other.colonies[i].score;
+      return {...info,count:matches.length};
+    });
+    for(const c of colonies){
+      const scores=c.viewScores.filter(Number.isFinite).sort((a,b)=>a-b);
+      c.views=scores.length;
+      c.spread=scores[c.views-1]-scores[0];
+      c.score=(scores[(c.views-1)>>1]+scores[c.views>>1])/2;
+    }
+    colonies.sort((a,b)=>b.score-a.score || a.id-b.id);
+    colonies.forEach((c,i)=>c.rank=i+1);
+    return {...primary,colonies,stats:detector.plateStats(colonies),registrations};
+  }
+
+  function analyze({frame,config,extras=[]}){
+    const first=detector.detect(frame,config);
+    if(!extras.length)return first;
+    return fuse([first,...extras.map(input=>detector.detect(input,{...config,compact:true}))]);
+  }
+  function workerSource(){
+    return detector.workerSource()+'\n('+installFusion.toString()+')();\n'+
+      'self.onmessage=({data})=>self.postMessage(ColonyFusion.analyze(data));';
+  }
+  const api={canonical,register,fuse,analyze,workerSource};
+  if(typeof module==='object' && module.exports)module.exports=api;
+  else globalThis.ColonyFusion=api;
+})();
