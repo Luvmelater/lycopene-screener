@@ -255,14 +255,55 @@
 
   // Find a warm translucent dish on a cooler surround. Fit the outside
   // envelope so shadows, reflections and holes in the agar have little weight.
-  function findDish({data,width:w,height:h}) {
+  function findDish(frame) {
+    const fit=fitDish(frame,1,1);
+    if (fit) return fit;
+    // A cool cast can turn the agar neutral or blue. Only retry on a cooler
+    // surround. The same ellipse, fill and pigment gates must still pass.
+    const {data,width:w,height:h}=frame;
+    const center=[],outer=[],step=Math.max(1,Math.round(Math.max(w,h)/96));
+    for (let y=0;y<h;y+=step) for (let x=0;x<w;x+=step) {
+      const p=4*(y*w+x),g=data[p+1];
+      if (data[p+3]<240 || g<60 || g>235) continue;
+      const r=Math.hypot(x-w/2,y-h/2)/Math.min(w,h);
+      if (r<0.18) center.push([data[p]/g,data[p+2]/g,x-w/2,y-h/2]);
+      if (r>0.61) outer.push((data[p]-data[p+2])/g);
+    }
+    if (center.length<32 || outer.length<32) return null;
+    const red=median(center.map(v=>v[0])),blue=median(center.map(v=>v[1]));
+    const separation=red-blue-median(outer);
+    if (red<0.8 || red>1.15 || blue<0.85 || blue>1.2 || separation<0.08) return null;
+    if (red-blue<=0.04) {
+      const neutral=fitDish(frame,1.02/red,0.96/blue);
+      if (neutral) return neutral;
+    }
+    // A strong spatial cast can break the contour even after a global
+    // correction. Estimate bounded slopes from opposite central strips.
+    if (red-blue>0.04 && separation<0.20) return null;
+    function slope(channel,axis) {
+      const span=Math.min(w,h),limit=0.25/span;
+      const halves=[-1,1].map(sign=>center.filter(p=>p[axis]*sign>0.06*span));
+      if (halves.some(a=>a.length<10)) return 0;
+      const diff=k=>median(halves[1].map(p=>p[k]))-median(halves[0].map(p=>p[k]));
+      return Math.min(limit,Math.max(-limit,diff(channel)/diff(axis)));
+    }
+    return fitDish(frame,1.02/red,0.96/blue,
+      [slope(0,2)/red,slope(0,3)/red,slope(1,2)/blue,slope(1,3)/blue]);
+  }
+
+  function gainAt(gain,slopes,k,x,y) {
+    return slopes ? gain/Math.max(0.75,Math.min(1.25,1+x*slopes[k]+y*slopes[k+1])) : gain;
+  }
+
+  function fitDish({data,width:w,height:h},redGain,blueGain,slopes=null) {
     if (Math.min(w,h)<100) return null;
     const step=Math.max(1,Math.round(Math.max(w,h)/240));
     const cols=Math.floor(w/step), rows=Math.floor(h/step), n=cols*rows;
     const warm=new Uint8Array(n), mask=new Uint8Array(n);
     const pixel=i=>4*(Math.floor(step/2)*(w+1)+step*(i%cols+w*Math.floor(i/cols)));
     for (let i=0;i<n;i++) {
-      const p=pixel(i), r=data[p], g=data[p+1], b=data[p+2];
+      const p=pixel(i), x=(p/4)%w-w/2,y=Math.floor(p/4/w)-h/2;
+      const r=data[p]*gainAt(redGain,slopes,0,x,y),g=data[p+1],b=data[p+2]*gainAt(blueGain,slopes,2,x,y);
       warm[i]=data[p+3]>239 && g>55 && r>=g-2 && r-b>=5;
     }
     for (let y=1;y<rows-1;y++) for (let x=1;x<cols-1;x++) {
@@ -287,7 +328,7 @@
     for (const i of points) {
       cx+=i%cols; cy+=Math.floor(i/cols);
       const p=pixel(i);
-      if (data[p]-data[p+1]>28) strong++;
+      if (data[p]*gainAt(redGain,slopes,0,(p/4)%w-w/2,Math.floor(p/4/w)-h/2)-data[p+1]>28) strong++;
     }
     cx/=points.length; cy/=points.length;
     const bins=new Array(128);
@@ -327,10 +368,55 @@
     const fill=points.length*step**2/(Math.PI*fit.major*fit.minor);
     // A crop or predominantly saturated pigment calls for component analysis.
     if (edge.length<90 || fit.minor<0.55*fit.major || fill<0.65 || fill>1.14 || strong>0.01*points.length) return null;
-    return fit;
+    return {...fit,redGain,blueGain,slopes};
+  }
+
+  // 80% log(R/G) + 20% log(R/B) cancels common exposure. Subtracting
+  // the same statistic on agar also cancels multiplicative channel gains.
+  function fieldRedness(data,w,h,x,y,radius,core) {
+    function chroma(i) {
+      const p=4*i, g=Math.max(1,data[p+1]);
+      return 100*Math.log(Math.max(1,data[p])/g)+20*Math.log(g/Math.max(1,data[p+2]));
+    }
+    let sum=0,weight=0;
+    for (const i of core) {
+      const d2=(i%w-x)**2+(Math.floor(i/w)-y)**2;
+      const a=1-0.35*d2/(0.4*radius*radius);
+      sum+=a*chroma(i);
+      weight+=a;
+    }
+    // Diametrically opposed samples cancel a linear gradient. Trim pair
+    // outliers from nearby spots, lettering and highlights at multiple radii.
+    const ring=[];
+    const g=data[4*(y*w+x)+1];
+    for (let j=0;j<24;j++) {
+      const u=Math.cos(j*Math.PI/24),v=Math.sin(j*Math.PI/24);
+      for (const scale of [2.25,2.55,2.85]) {
+        const dx=Math.round(u*radius*scale),dy=Math.round(v*radius*scale);
+        if (Math.abs(dx)>Math.min(x,w-1-x) || Math.abs(dy)>Math.min(y,h-1-y)) continue;
+        const a=y*w+x,off=dy*w+dx;
+        if (data[4*(a-off)+3]<240 || data[4*(a+off)+3]<240) continue;
+        const lo=data[4*(a-off)+1],hi=data[4*(a+off)+1];
+        if (Math.min(lo,hi)<0.65*g || Math.max(lo,hi)>1.6*g || Math.max(lo,hi)>242) continue;
+        ring.push((chroma(a-off)+chroma(a+off))/2);
+      }
+    }
+    if (!ring.length) return {score:0,backgroundWeight:0};
+    ring.sort((a,b)=>a-b);
+    const trim=Math.floor(ring.length*0.15);
+    let bg=0;
+    for (let i=trim;i<ring.length-trim;i++) bg+=ring[i];
+    const iqr=ring[Math.floor(ring.length*0.75)]-ring[Math.floor(ring.length*0.25)];
+    const backgroundWeight=Math.min(ring.length/36,3/Math.max(3,iqr));
+    return {score:sum/weight-bg/(ring.length-2*trim),backgroundWeight};
   }
 
   function fieldSpots({data,width:w,height:h}, dish, cfg) {
+    // Apply the optional cast correction to detection gates only. Score and
+    // display the original pixels, without a second image-sized RGBA buffer.
+    const gain=(p,k)=>gainAt(k===0?dish.redGain:dish.blueGain,dish.slopes,k,(p/4)%w-w/2,Math.floor(p/4/w)-h/2);
+    const red=p=>Math.min(255,Math.round(data[p]*(dish.slopes?gain(p,0):dish.redGain)));
+    const blue=p=>Math.min(255,Math.round(data[p+2]*(dish.slopes?gain(p,2):dish.blueGain)));
     const size=Math.sqrt(dish.major*dish.minor);
     const x0=Math.max(0,Math.floor(dish.x-dish.major)), x1=Math.min(w,Math.ceil(dish.x+dish.major));
     const y0=Math.max(0,Math.floor(dish.y-dish.major)), y1=Math.min(h,Math.ceil(dish.y+dish.major));
@@ -342,8 +428,9 @@
       let sum=0, color=0;
       for (let x=x0;x<x1;x++) {
         const p=4*(y*w+x), q=(y+1)*stride+x+1-origin;
-        sum+=(data[p]+2*data[p+1]+data[p+2]+2)>>2;
-        color+=data[p]-data[p+2];
+        const R=red(p), B=blue(p);
+        sum+=(R+2*data[p+1]+B+2)>>2;
+        color+=R-B;
         lum[q]=sum+lum[q-stride]; tint[q]=color+tint[q-stride];
       }
     }
@@ -428,14 +515,16 @@
       }
       for (const [u,v] of directions) {
         const p=4*((y+Math.round(v*ring))*w+x+Math.round(u*ring));
-        rg.push(data[p]-data[p+1]);
+        rg.push(red(p)-data[p+1]);
       }
-      const rgb=[median(rs),median(gs),median(bs)], [R,G,B]=rgb;
+      const rgb=[median(rs),median(gs),median(bs)];
+      const redGain=gain(4*(y*w+x),0),blueGain=gain(4*(y*w+x),2);
+      const R=Math.round(rgb[0]*redGain),G=rgb[1],B=Math.round(rgb[2]*blueGain);
       const local=median(rg);
       const rim=distance(x,y)>0.84**2;
       // Glare and lettering can both have strong contrast. Weakly tinted
       // spots need especially consistent support around the circumference.
-      if (rs[rs.length-1]>241 || R<G-1 || R-B<4 || local>21) continue;
+      if (Math.round(rs[rs.length-1]*redGain)>241 || R<G-1 || R-B<4 || local>21) continue;
 
       if (rim && (support<12 || dc<3 && (dl<10 || R-G<local+1))) continue;
       if (strength<6 && (radius<size*0.007 || support<13)) continue;
@@ -450,14 +539,19 @@
       const block=Math.round(1.08*radius);
       for(let dy=-block;dy<=block;dy++)for(let dx=-block;dx<=block;dx++)
         if (dx*dx+dy*dy<=block*block) taken[i+dy*stride+dx]=1;
-      // Compare cores with the local red-green bias. Reduce confidence
-      // near the meniscus and under sharp reflections.
       const glare=lights.some(v=>v>228) || Math.max(...lights)-Math.min(...lights)>65;
-      const penalty=(glare ? 4 : 0)+(distance(x,y)>0.78**2 ? 3 : 0);
-      const score=100*((R-G)-0.32*(G-B)-0.60*local)/Math.max(160,l+35)-penalty;
+      const edge=distance(x,y)>0.78**2;
+      const {score,backgroundWeight}=fieldRedness(data,w,h,x,y,radius,core);
       const sampling={kind:'field',coreRadius:Math.sqrt(coreR2),windowRadius:r,pixels:Int32Array.from(core)};
-      colonies.push({x,y,radius,area,circularity,rgb,score,penalty,sampling,xmin:Math.ceil(x-radius),xmax:Math.floor(x+radius),
+      colonies.push({x,y,radius,area,circularity,rgb,score,backgroundWeight,penalty:0,edge,glare,sampling,xmin:Math.ceil(x-radius),xmax:Math.floor(x+radius),
         ymin:Math.ceil(y-radius),ymax:Math.floor(y+radius)});
+    }
+    // No fixed deductions for position. Shrink uncertain contrasts in
+    // either direction when few pairs survive or the agar is heterogeneous.
+    const scores=colonies.filter(c=>c.backgroundWeight>0).map(c=>c.score).sort((a,b)=>a-b);
+    const center=scores.length ? quantile(scores,0.5) : 0;
+    for (const c of colonies) if (c.backgroundWeight<1) {
+      c.score=center+(c.score-center)*c.backgroundWeight;
     }
     return colonies;
   }
@@ -619,7 +713,7 @@
   function workerSource() {
     return "(" + installDetector.toString() + ")();\nself.onmessage=({data})=>self.postMessage(ColonyDetector.detect(data.frame,data.config));";
   }
-  const api = { detect, analysisSize, defaults, presets, redness, workerSource, plateStats, screening };
+  const api = { findDish, detect, analysisSize, defaults, presets, redness, workerSource, plateStats, screening };
   if (typeof module === 'object' && module.exports) module.exports = api;
   else globalThis.ColonyDetector = api;
 })();

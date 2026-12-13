@@ -179,10 +179,13 @@
     select(findAt(x,y,colonies,badgeBoxes,11/r.scale),true);
   });
 
-  function signalLine(c) {
+  function signalLine(c, detail=false) {
+    if (c.significance==='insufficient') return detail ? '' : '<span class="signalLine">样本不足</span>';
     const z=c.z==null?'—':c.z.toFixed(2);
     const q=c.q==null?'—':c.q<0.001?'&lt;0.001':c.q.toFixed(3);
-    return `<span class="signalLine"><strong class="${c.significance}">${significanceText(c)}</strong><span>z ${z}</span><span>q ${q}</span></span>`;
+    const p=ColonyDistribution.pText(c.p).replace('<','&lt;');
+    const label=detail ? '' : `<strong class="${c.significance}">${significanceText(c)}</strong>`;
+    return `<span class="signalLine">${label}<span class="probability">${detail?'双侧 ':''}${p}</span><span>z ${z}</span><span>q ${q}</span></span>`;
   }
 
   function render(listChanged=false) {
@@ -198,6 +201,19 @@
       $('redCount').textContent=small?'—':stats.red;
       $('whiteCount').textContent=small?'—':stats.white;
       $('listStats').textContent=summary;
+      const note=$('contrastNote');
+      const gap=stats.n>=20 ? colonies[9].score-colonies[19].score : Infinity;
+      const low=!small && stats.sigma<=1;
+      const crowded=gap<ColonyDetector.screening.minGap;
+      note.hidden=!low && !crowded;
+      note.textContent=note.hidden ? '' :
+        (low?'整皿低对比度，多数菌落红度接近。':'')+
+        (crowded?'第 10 与第 20 名仅差 '+gap.toFixed(2)+' 分，前十名可能换位。':'复拍时名次可能变化。')+
+        '请在均匀光照下复核。';
+      // In the two-column layout the inspector can be below the fold.
+      $('rankWarning').hidden=note.hidden;
+      $('rankWarning').textContent=note.hidden ? '' :
+        (low?'整皿低对比度，':'')+(crowded?'前十名附近分差小，':'')+'复拍时名次可能变化。';
       const peak=Math.max(1,colonies[0]?.score||0);
       const focused=list.contains(document.activeElement)?document.activeElement.dataset.id:null;
       const filter=$('filter').value;
@@ -240,8 +256,11 @@
     $('state').textContent=c?statusText(c):'';
     $('state').className='status '+(c?.status||'');
     drawLoupe($('loupe').getContext('2d'),base,c);
+    const {screening}=ColonyDetector;
+    $('distribution').innerHTML=ColonyDistribution.chart(colonies,stats,c,screening);
     if (!c) {
-      $('details').textContent='切换场景或调整参数后再试。';
+      $('measurements').textContent='切换场景或调整参数后再试。';
+      $('details').innerHTML='';
       $('sampleKey').textContent='';
       return;
     }
@@ -250,9 +269,13 @@
     const core=kind==='pigment'?'全部有效前景':'核心半径上限 '+coreRadius.toFixed(2)+' px';
     $('sampleKey').innerHTML=`<span><i class="solidKey"></i>${area} · 半径 ${c.radius.toFixed(2)} px</span>
       <span><i class="dashKey"></i>计分 ${pixels.length} 像素 · ${core}</span>`;
-    $('details').innerHTML=`<div>红度 <b>${c.score.toFixed(1)}</b>　圆度 ${c.circularity.toFixed(2)}　${c.area} px²</div>
+    const cautions=[c.edge && '靠近皿边',c.glare && '可能反光',
+      c.backgroundWeight<1 && '背景采样不稳定'].filter(Boolean);
+    $('measurements').innerHTML=`<div>红度 <b>${c.score.toFixed(2)}</b>　圆度 ${c.circularity.toFixed(2)}　${c.area} px²</div>
       <div>RGB (${c.rgb.join(', ')})</div><div>中心 (${Math.round(c.x)}, ${Math.round(c.y)}) px</div>
-      ${signalLine(c)}`;
+      ${cautions.length?'<div>'+cautions.join(' · ')+'，请复核</div>':''}`;
+    const summary=ColonyDistribution.takeaway(c,colonies,stats,screening);
+    $('details').innerHTML=`<strong class="${c.significance}">${summary}</strong>${signalLine(c,true)}`;
   }
   function select(c,fromImage=false) {
     if (!c) return;
@@ -264,7 +287,8 @@
   }
   $('ranking').addEventListener('click',e=>{
     select(colonies.find(c=>c.id===Number(e.target.closest('button')?.dataset.id)));
-    if ($('inspect').getBoundingClientRect().top<0) $('viewer').scrollIntoView({block:'start'});
+    const box=$('inspect').getBoundingClientRect();
+    if (box.top<0 || box.bottom>window.innerHeight) $('inspect').scrollIntoView({block:'nearest'});
   });
   $('significance').onchange=$('filter').onchange=()=>{ $('ranking').scrollTop=0; render(true); };
   function mark(status) {
