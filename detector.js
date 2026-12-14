@@ -292,6 +292,14 @@
     if (center.length<32 || outer.length<32) return null;
     const red=median(center.map(v=>v[0])),blue=median(center.map(v=>v[1]));
     const separation=red-blue-median(outer);
+    // Near-neutral agar can fall below the warm pixel threshold while its
+    // rim is still continuous. Prefer that rim to a gain-expanded mask
+    // that may include the clear lid. Require an almost complete ellipse
+    // and independent evidence of dark spots inside it, even at preview size.
+    if (separation>=.05 && separation<.10 && Math.abs(red-1)<.04 && Math.abs(red-blue)<.04) {
+      const rim=fitDish(frame,1,1,null,.18,120);
+      if (rim && darkField(frame,rim)>0) return rim;
+    }
     if (red<0.8 || red>1.15 || blue<0.85 || blue>1.2 || separation<0.08) return null;
     if (red<1 && separation>.13 && red-blue>-.08) {
       // A blue light box can break the warm mask across half the dish.
@@ -329,7 +337,7 @@
     return slopes ? gain/Math.max(0.75,Math.min(1.25,1+x*slopes[k]+y*slopes[k+1])) : gain;
   }
 
-  function fitDish({data,width:w,height:h},redGain,blueGain,slopes=null,minFill=.65) {
+  function fitDish({data,width:w,height:h},redGain,blueGain,slopes=null,minFill=.65,minEdges=90) {
     if (Math.min(w,h)<100) return null;
     const step=Math.max(1,Math.round(Math.max(w,h)/240));
     const cols=Math.floor(w/step), rows=Math.floor(h/step), n=cols*rows;
@@ -362,7 +370,11 @@
     for (const i of points) {
       cx+=i%cols; cy+=Math.floor(i/cols);
       const p=pixel(i);
-      if (data[p]*gainAt(redGain,slopes,0,(p/4)%w-w/2,Math.floor(p/4/w)-h/2)-data[p+1]>28) strong++;
+      // The warm mask deliberately adds red to join cool regions of agar.
+      // Discount warm lighting, but never count the added red as pigment.
+      // Otherwise P3 to sRGB conversion can veto a complete ellipse.
+      const gain=gainAt(redGain,slopes,0,(p/4)%w-w/2,Math.floor(p/4/w)-h/2);
+      if (data[p]*Math.min(1,gain)-data[p+1]>28) strong++;
     }
     cx/=points.length; cy/=points.length;
     const bins=new Array(128);
@@ -401,7 +413,7 @@
     }
     const fill=points.length*step**2/(Math.PI*fit.major*fit.minor);
     // A crop or predominantly saturated pigment calls for component analysis.
-    if (edge.length<90 || fit.minor<0.55*fit.major || fill<minFill || fill>1.14 || strong>0.01*points.length) return null;
+    if (edge.length<minEdges || fit.minor<0.55*fit.major || fill<minFill || fill>1.14 || strong>0.01*points.length) return null;
     return {...fit,redGain,blueGain,slopes};
   }
 
@@ -462,9 +474,9 @@
     return tail>Math.max(8,-1.65*quantile(residual,.02)) ? tail : 0;
   }
 
-  // Estimate the background from the bright side of a broad annulus.
-  // Dark neighbours, ink and the darker rim must not become the reference.
-  function transmission(data,w,h,x,y,radius,core,size) {
+  // Use a broad annulus to estimate local transmission. Strong contrast
+  // favours its bright side to avoid dark neighbours, ink and the rim.
+  function transmission(data,w,h,x,y,radius,core,size,moderate=false) {
     const ring=[],g=[];
     for(let j=0;j<40;j++){
       const u=Math.cos(j*Math.PI/20),v=Math.sin(j*Math.PI/20);
@@ -479,10 +491,14 @@
     }
     if(g.length<32)return null;
     g.sort((a,b)=>a-b);
-    const target=quantile(g,.72),lo=target-Math.max(4,target*.03);
+    // On low-contrast images a bright-only reference is biased by glare.
+    // Trim both tails, allowing more of the local background to contribute.
+    const target=quantile(g,.72);
+    const lo=moderate?quantile(g,.15):target-Math.max(4,target*.03);
+    const hi=moderate?quantile(g,.85):target+6;
     const bg=[0,0,0],rgb=[0,0,0];
     let n=0;
-    for(const p of ring)if(data[p+1]>=lo && data[p+1]<=target+6){
+    for(const p of ring)if(data[p+1]>=lo && data[p+1]<=hi){
       for(let k=0;k<3;k++)bg[k]+=data[p+k];
       n++;
     }
@@ -494,6 +510,78 @@
     const rb=100*Math.log(rgb[0]*bg[2]/(rgb[2]*bg[0]));
     if(!Number.isFinite(rg+rb))return null;
     return {score:.6*rg+.4*rb,depth,rg,rb};
+  }
+
+  // Remove broad residual shading on densely sampled transmitted fields.
+  // The paired local background cancels channel gains but not spatially
+  // varying contrast (e.g. veiling glare). Estimate the trend in one image,
+  // without using registration, previous frames or the order of detections.
+  function correctShading(colonies,reference,dish) {
+    const points=reference.filter(p=>p.backgroundWeight>0 && p.score>0);
+    if(points.length<100)return;
+    const scores=points.map(p=>p.score).sort((a,b)=>a-b);
+    const lo=quantile(scores,.5),hi=quantile(scores,.95);
+    // Winsorize weak cores and the upper tail so a few extremes cannot
+    // determine the correction. Smooth on a fixed grid in dish coordinates.
+    const n=9,side=2*n+1,grid=new Float64Array(side*side);
+    const scale=n/dish.major,span2=(.8*n)**2;
+    const x=new Float64Array(points.length),y=new Float64Array(points.length);
+    const z=new Float64Array(points.length);
+    let sum=0;
+    for(let i=0;i<points.length;i++){
+      const p=points[i];
+      x[i]=(p.x-dish.x)*scale+n;
+      y[i]=(p.y-dish.y)*scale+n;
+      z[i]=Math.max(lo,Math.min(hi,p.score));
+      sum+=z[i];
+    }
+    const mean=sum/points.length;
+    for(let row=0;row<side;row++)for(let col=0;col<side;col++){
+      let weight=0,total=0;
+      for(let i=0;i<x.length;i++){
+        const d=((x[i]-col)**2+(y[i]-row)**2)/span2;
+        if(d>=1)continue;
+        const w=(1-d)**4;
+        weight+=w;
+        total+=w*(z[i]-mean);
+      }
+      // Compensate for the clipped lower half. Fade out sparse estimates.
+      grid[row*side+col]=-2*total/(mean*Math.max(10,weight));
+    }
+    for(const p of colonies){
+      const u=(p.x-dish.x)*scale+n,v=(p.y-dish.y)*scale+n;
+      const k=Math.floor(u)+side*Math.floor(v),a=u%1,b=v%1;
+      const logGain=(1-b)*((1-a)*grid[k]+a*grid[k+1])+b*((1-a)*grid[k+side]+a*grid[k+side+1]);
+      p.score*=Math.exp(Math.max(-.3,Math.min(.3,logGain)));
+    }
+  }
+
+  // Ray medians quantize a two-pixel radius to 1.5 or 2.5. Measure the
+  // connected half-height footprint instead. A streak runs out of the
+  // window, a crescent shifts its centroid and a hollow ring has no core.
+  function smallFootprint(data,w,x,y,sign,level) {
+    const queue=[60], seen=new Uint8Array(121), pixels=[];
+    seen[60]=1;
+    let area=0,sx=0,sy=0,xx=0,yy=0,xy=0;
+    for(let j=0;j<queue.length;j++){
+      const i=queue[j],u=i%11-5,v=Math.floor(i/11)-5;
+      const p=4*((y+v)*w+x+u);
+      if((data[p+1]-level)*sign<0 || data[p+3]<240) {
+        if(!j)return null;
+        continue;
+      }
+      if(Math.max(Math.abs(u),Math.abs(v))===5)return null;
+      sx+=u;sy+=v;xx+=u*u;yy+=v*v;xy+=u*v;
+      for(const k of [i-1,i+1,i-11,i+11])if(!seen[k]){seen[k]=1;queue.push(k);}
+      pixels.push(p/4);
+      area++;
+    }
+    if(area<5 || area>55 || Math.hypot(sx,sy)>area*.95)return null;
+    xx-=sx*sx/area;yy-=sy*sy/area;xy-=sx*sy/area;
+    const delta=Math.hypot(xx-yy,2*xy),sum=xx+yy;
+    const circularity=Math.sqrt(Math.max(0,sum-delta)/(sum+delta));
+    if(circularity<.65 || sum>area*area*.195)return null;
+    return {area,circularity,radius:Math.sqrt(area/Math.PI),pixels};
   }
 
   function fieldSpots({data,width:w,height:h}, dish, cfg) {
@@ -528,9 +616,10 @@
       return dish.a*dx*dx+2*dish.b*dx*dy+dish.c*dy*dy;
     }
     const contrast=darkField({data,width:w,height:h},dish);
-    // Only use attenuation as an additional weight when the dark tail
-    // clears 1/8 of the camera range. Low contrast makes it too noisy.
+    // Reserve the wider search and strict dark-core gates for high contrast.
+    // Moderate transmission shares the normal search and 7% rim margin.
     const dark=contrast>32;
+    const moderate=contrast>0 && !dark;
     const bound=dark ? .985**2:.93**2;
     const candidates=[], response=new Float32Array(n);
     // Scale the search with the observed dish, not the phone's frame.
@@ -546,7 +635,13 @@
       left[y]=a;right[y]=b;
     }
     const radii=new Set([...(dark?[.0028,.0058,.019]:[]),0.0045,0.0075,0.009,0.011,0.015].map(f=>Math.max(1,Math.round(size*f))));
-    for (const r of radii) {
+    // Add fixed pixel scales below the dish-relative minimum. Peaks at
+    // these scales must not displace larger, better sampled detections.
+    const fine=!cfg.preview && cfg.minArea<=55;
+    const finePeaks=[];
+    const scales=fine?new Set([...radii,1,2]):radii;
+    for (const r of scales) {
+      const normalScale=radii.has(r);
       // Hoist rectangle offsets and areas. Preserve operation order, including
       // the Float32 rounding before peak comparisons and the original ties.
       const outer=2*r+1, area=outer**2, surround=(2*outer+1)**2;
@@ -569,7 +664,9 @@
           const i=y*stride+x-origin, v=response[i];
           if (v<threshold*0.55 || v<response[i-1] || v<=response[i+1] || v<response[i-stride] || v<=response[i+stride] ||
             v<response[i-stride-1] || v<response[i-stride+1] || v<response[i+stride-1] || v<response[i+stride+1]) continue;
-          candidates.push({x,y,r,v});
+          const peak={x,y,r,v};
+          if(fine && r<=3 && v>=threshold*.85)finePeaks.push(peak);
+          if(normalScale)candidates.push(peak);
         }
       }
     }
@@ -578,7 +675,7 @@
     candidates.sort((a,b)=>b.v-a.v);
     const colonies=[], taken=new Uint8Array(n);
     const directions=Array.from({length:16},(_,i)=>[Math.cos(i*Math.PI/8),Math.sin(i*Math.PI/8)]);
-    const offsetsByDistance=Array.from({length:Math.round(2.6*Math.max(...radii)+1)+1},
+    const offsetsByDistance=Array.from({length:Math.max(9,Math.round(2.6*Math.max(...radii)+1))+1},
       (_,d)=>directions.map(([u,v])=>Math.round(d*u)+stride*Math.round(d*v)));
     const lights=new Float64Array(16),colors=new Float64Array(16),scratch=new Float64Array(16);
     for (const {x,y,r,v} of candidates) {
@@ -650,11 +747,13 @@
         core.push(p/4);
         rs.push(data[p]);gs.push(data[p+1]);bs.push(data[p+2]);
       }
-      if(dark){
+      if(dark || moderate){
         // Specular centres can occupy almost half the core. Estimate the
         // diffuse level from the lower third before excluding the halo.
+        // In moderate contrast trim only clear highlights above the median.
         const sorted=gs.slice().sort((a,b)=>a-b);
-        const diffuse=sorted[Math.floor(sorted.length/3)]+(sorted.length<30 ? 6 : 0);
+        const diffuse=moderate?sorted[sorted.length>>1]+8:
+          sorted[Math.floor(sorted.length/3)]+(sorted.length<30 ? 6 : 0);
         for(let j=core.length-1;j>=0;j--)if(gs[j]>diffuse){
           core.splice(j,1);rs.splice(j,1);gs.splice(j,1);bs.splice(j,1);
         }
@@ -721,19 +820,85 @@
       const glare=lights.some(v=>v>228) || Math.max(...lights)-Math.min(...lights)>65;
       const edge=distance(x,y)>0.78**2;
       const {score,backgroundWeight=1}=measurement||fieldRedness(data,w,h,x,y,radius,core);
+      const broad=moderate && transmission(data,w,h,x,y,radius,core,size,true);
       const sampling=cfg.compact?undefined:{kind:'field',coreRadius:Math.sqrt(coreR2),windowRadius:win,pixels:Int32Array.from(core)};
-      colonies.push({...(dark?{depth:measurement.depth}:{}),x,y,radius,area,circularity,rgb,score,backgroundWeight,penalty:0,edge,glare,sampling,xmin:Math.ceil(x-radius),xmax:Math.floor(x+radius),
+      colonies.push({...(dark?{depth:measurement.depth}:{}),x,y,radius,area,circularity,rgb,score,
+        ...(broad?{depth:broad.depth,score:.6*score+.4*broad.score}:{}),backgroundWeight,penalty:0,edge,glare,sampling,xmin:Math.ceil(x-radius),xmax:Math.floor(x+radius),
         ymin:Math.ceil(y-radius),ymax:Math.floor(y+radius)});
     }
-    // Weight chroma by green attenuation relative to the same plate.
-    // The common denominator cancels a global exposure change. A neutral
-    // shadow has no chroma and cannot score by attenuation alone.
+    // Revisit small, isolated peaks only after larger spots have claimed
+    // their cores. Test a second, wider surround to reject halos and ink.
+    const established=colonies.slice();
+    for(const {x,y,v} of finePeaks.sort((a,b)=>b.v-a.v)){
+      const i=y*stride+x-origin;
+      if(taken[i] || distance(x,y)>(dark ? .925 : .89)**2 || x<x0+11 || y<y0+11 || x>=x1-11 || y>=y1-11)continue;
+      const p=4*(y*w+x), green=data[p+1];
+      if(green<95 || green>220 || data[p+3]<240)continue;
+      const ring=contrast && !dark ? 9 : 7;
+      for(let j=0;j<16;j++){
+        const q=i+offsetsByDistance[ring][j];
+        lights[j]=mean(lum,q,1);
+        colors[j]=mean(tint,q,1);
+      }
+      scratch.set(lights);
+      const bg=selectMiddle(scratch),dl=mean(lum,i,1)-bg,sign=Math.sign(dl);
+      scratch.set(colors);
+      const dc=mean(tint,i,1)-selectMiddle(scratch);
+      if((contrast && dl>0) || Math.abs(dl)<Math.max(threshold*1.7,6,v*.8) || dc<(dl<0?2.5:-1))continue;
+      if(!contrast && dl>0 && (dl<10 || data[p]-data[p+2]<9 || distance(x,y)>.81**2))continue;
+      // A reflection crossing the rim has both a bright and a dark flank.
+      if(!dark && distance(x,y)>.8**2 && Math.max(...lights)-Math.min(...lights)>.75*Math.abs(dl))continue;
+      let interrupted=0;
+      for(const l of lights)if(sign*(l-bg)>.48*Math.abs(dl) || sign*(l-bg)<-Math.abs(dl))interrupted++;
+      if(interrupted>(dark?3:0))continue;
+      const shape=smallFootprint(data,w,x,y,sign,green-.53*dl);
+      if(!shape || shape.area<cfg.minArea || shape.area>cfg.maxArea || shape.circularity<cfg.circularity)continue;
+      const {radius,area,circularity,pixels}=shape;
+      if(colonies.some(c=>(c.x-x)**2+(c.y-y)**2<(c.radius+radius+1)**2))continue;
+      const core=[],rs=[],gs=[],bs=[],win=Math.ceil(radius),coreR2=radius*radius*.4;
+      for(let dy=-win;dy<=win;dy++)for(let dx=-win;dx<=win;dx++){
+        if(dx*dx+dy*dy>coreR2)continue;
+        const q=(y+dy)*w+x+dx;
+        if(!pixels.includes(q))continue;
+        core.push(q);rs.push(data[4*q]);gs.push(data[4*q+1]);bs.push(data[4*q+2]);
+      }
+      const rgb=[median(rs),median(gs),median(bs)];
+      const m=dark?transmission(data,w,h,x,y,radius,core,size):fieldRedness(data,w,h,x,y,radius,core);
+      if(!m || !Number.isFinite(m.score))continue;
+      if(dark && (m.rb<Math.max(3,.16*m.depth) || m.rg<1 || m.depth<10 || m.depth>60 || -dl<.55*m.depth))continue;
+      if(dark && distance(x,y)>.89**2 && (shape.area<10 || m.rb<5 || m.rg<1.8 || interrupted>1))continue;
+      if(!dark && dl<0 && (m.score<1.3 || dc<.16*-dl))continue;
+      const sampling=cfg.compact?undefined:{kind:'field',coreRadius:Math.sqrt(coreR2),windowRadius:win,
+        pixels:Int32Array.from(core),footprint:Int32Array.from(pixels)};
+      // Small cores have noisier colour. Shrink toward the regular spots'
+      // median with half weight at six samples, keeping the original RGB.
+      const backgroundWeight=Math.min(m.backgroundWeight??1,core.length/(core.length+6));
+      const xs=pixels.map(i=>i%w),ys=pixels.map(i=>Math.floor(i/w));
+      colonies.push({x,y,radius,area,circularity,rgb,score:m.score,...(dark?{depth:m.depth}:{}),backgroundWeight,
+        penalty:0,edge:distance(x,y)>.78**2,glare:false,sampling,xmin:Math.min(...xs),xmax:Math.max(...xs),
+        ymin:Math.min(...ys),ymax:Math.max(...ys)});
+      taken[i]=1;
+    }
+    const reference=established.length?established:colonies;
+    // P3 to sRGB can amplify chroma differences on otherwise similar
+    // cores. Give the more stable relative green attenuation some extra
+    // weight, capped so a deep shadow cannot dominate a weak colour.
     if(dark && colonies.length){
-      const typical=median(colonies.map(p=>p.depth));
-      for(const p of colonies)p.score*=Math.min(2,p.depth/typical);
+      const typical=median(reference.map(p=>p.depth));
+      for(const p of colonies)p.score*=Math.min(2,(p.depth/typical)**1.4);
+    }
+    if(moderate && established.length>=100){
+      const depths=established.map(p=>p.depth).filter(Number.isFinite);
+      const typical=median(depths);
+      if(typical>8){
+        for(const p of established)if(Number.isFinite(p.depth)){
+          p.score*=Math.max(.6,Math.min(1.8,p.depth/typical));
+        }
+        correctShading(colonies,established,dish);
+      }
     }
     // Shrink less reliable backgrounds toward the centre, never toward white.
-    const scores=colonies.filter(c=>c.backgroundWeight>0).map(c=>c.score).sort((a,b)=>a-b);
+    const scores=reference.filter(c=>c.backgroundWeight>0).map(c=>c.score).sort((a,b)=>a-b);
     const center=scores.length ? quantile(scores,0.5) : 0;
     for (const c of colonies) if (c.backgroundWeight<1) {
       c.score=center+(c.score-center)*c.backgroundWeight;

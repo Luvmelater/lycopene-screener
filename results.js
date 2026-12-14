@@ -6,20 +6,21 @@
   const statusText = c => ({picked:'已挑取',excluded:'已排除'})[c.status] || '待复核';
   const significanceText = c => ({red:'显著偏红',white:'显著偏白',normal:'未显著'})[c.significance] || '样本不足';
 
-  function csvText(colonies, width, height, stats) {
+  function csvText(colonies, width, height, stats, labels) {
     if (!stats) {
       const detector=globalThis.ColonyDetector || require('./detector.js');
       stats=detector.plateStats(colonies);
     }
     const views=colonies[0]?.viewScores?.length;
-    const extra=views?',匹配张数,所选张数,红度极差,'+Array.from({length:views},(_,i)=>'图'+(i+1)+'红度').join(','):'';
+    const names=Array.from({length:views},(_,i)=>labels?.[i]||'图'+(i+1));
+    const extra=views?',匹配张数,所选张数,红度极差,'+['红度','排名'].flatMap(key=>names.map(n=>n+key)).join(','):'';
     const header = '排名,菌落编号,X_px,Y_px,面积_px2,圆度,校正红度,R,G,B,图宽_px,图高_px,状态,显著性,稳健z,双侧p,BH_q,整皿N,整皿中位数,MAD,稳健σ,尺度方法,显著偏红数,显著偏白数,边缘反光扣分,采样像素数'+extra;
     const records = colonies.map(c => [
       c.rank, formatId(c), c.x.toFixed(2), c.y.toFixed(2), c.area,
       c.circularity.toFixed(4), c.score.toFixed(3), ...c.rgb, width, height, statusText(c),
       significanceText(c), c.z, c.p, c.q, stats.n, stats.median, stats.mad, stats.sigma,
       stats.method, stats.red, stats.white, c.penalty||0, c.sampling?.pixels.length,
-      ...(views?[c.views,views,c.spread,...c.viewScores]:[])
+      ...(views?[c.views,views,c.spread,...c.viewScores,...c.viewRanks]:[])
     ].join(','));
     return '\uFEFF' + [header, ...records].join('\r\n');
   }

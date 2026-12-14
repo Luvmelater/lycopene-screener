@@ -40,7 +40,9 @@
     return used.size>=.63*Math.max(a.points.length,b.points.length);
   }
 
-  function create(){
+  const defaultFrames=5;
+  function create(target=defaultFrames){
+    if(![3,5,7].includes(target))throw new RangeError('请选择 3、5 或 7 帧');
     let anchor,start,last,frames,best,count;
     function reset(){
       anchor=null;frames=[];count=0;best=0;last=-Infinity;
@@ -59,15 +61,18 @@
       if(q.sharp<best*.77){reset();return {message:'画面模糊，请保持稳定'};}
       count++;
       if(count<5 || time-start<650 || !still)return {message:'保持稳定，准备自动定格'};
-      frames.push({frame:still,quality:q.sharp});
-      if(frames.length<3)return {message:'正在采集清晰画面 '+frames.length+' / 3'};
-      const batch=frames.sort((a,b)=>b.quality-a.quality).map(({frame},i)=>({frame,name:i?'同皿连拍 '+(i+1):'自动定格'}));
+      frames.push({frame:still,quality:q.sharp,sequence:frames.length+1});
+      if(frames.length<target)return {message:'正在采集清晰画面 '+frames.length+' / '+target};
+      // Keep capture numbers stable when promoting the sharpest frame.
+      const index=frames.reduce((best,f,i)=>f.quality>frames[best].quality?i:best,0);
+      const [primary]=frames.splice(index,1);
+      const batch=[primary,...frames].map(({frame,sequence})=>({frame,sequence,name:'连拍第 '+sequence+' 帧'}));
       reset();
-      return {message:'正在匹配三帧红度…',batch};
+      return {message:'正在匹配 '+target+' 帧红度…',batch};
     }
     return {advance,reset,ready:time=>count>=4 && time-start>=650 && time-last<=1500};
   }
-  const api={quality,steady,create};
+  const api={quality,steady,create,defaultFrames};
   if(typeof module==='object' && module.exports)module.exports=api;
   else globalThis.ColonyCapture=api;
 })();

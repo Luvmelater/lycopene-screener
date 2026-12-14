@@ -153,13 +153,21 @@
     return {...best,accepted:true};
   }
 
+  const maxViews=8;
   function fuse(views){
-    if(views.length<2 || views.length>4)throw new RangeError('请选择 2–4 张同皿照片');
+    if(views.length<2 || views.length>maxViews)throw new RangeError('请选择 2–'+maxViews+' 张同皿照片');
     const [primary,...others]=views;
-    const colonies=primary.colonies.map(c=>({...c,viewScores:[c.score,...others.map(()=>null)]}));
+    // Detector lists are sorted by score. Preserve their full-list ranks
+    // before computing the median and sorting the primary list again.
+    const colonies=primary.colonies.map((c,j)=>({...c,
+      viewScores:[c.score,...others.map(()=>null)],
+      viewRanks:[c.rank??j+1,...others.map(()=>null)]}));
     const registrations=others.map((other,index)=>{
       const {matches,...info}=register(primary,other);
-      for(const {i,j} of matches)colonies[j].viewScores[index+1]=other.colonies[i].score;
+      for(const {i,j} of matches){
+        colonies[j].viewScores[index+1]=other.colonies[i].score;
+        colonies[j].viewRanks[index+1]=other.colonies[i].rank??i+1;
+      }
       return {...info,count:matches.length};
     });
     for(const c of colonies){
@@ -173,16 +181,17 @@
     return {...primary,colonies,stats:detector.plateStats(colonies),registrations};
   }
 
-  function analyze({frame,config,extras=[]}){
+  function analyze({frame,config,extras=[],compactViews=[]}){
+    if(extras.length+compactViews.length>=maxViews)throw new RangeError('同皿融合最多 '+maxViews+' 张');
     const first=detector.detect(frame,config);
-    if(!extras.length)return first;
-    return fuse([first,...extras.map(input=>detector.detect(input,{...config,compact:true}))]);
+    if(!extras.length && !compactViews.length)return first;
+    return fuse([first,...compactViews,...extras.map(input=>detector.detect(input,{...config,compact:true}))]);
   }
   function workerSource(){
     return detector.workerSource()+'\n('+installFusion.toString()+')();\n'+
       'self.onmessage=({data})=>self.postMessage(ColonyFusion.analyze(data));';
   }
-  const api={canonical,register,fuse,analyze,workerSource};
+  const api={canonical,register,fuse,analyze,workerSource,maxViews};
   if(typeof module==='object' && module.exports)module.exports=api;
   else globalThis.ColonyFusion=api;
 })();
