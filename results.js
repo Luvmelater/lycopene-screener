@@ -6,21 +6,39 @@
   const statusText = c => ({picked:'已挑取',excluded:'已排除'})[c.status] || '待复核';
   const significanceText = c => ({red:'显著偏红',white:'显著偏白',normal:'未显著'})[c.significance] || '样本不足';
 
-  function csvText(colonies, width, height, stats, labels) {
+  function csvText(colonies, width, height, stats, labels, photos) {
     if (!stats) {
       const detector=globalThis.ColonyDetector || require('./detector.js');
       stats=detector.plateStats(colonies);
     }
     const views=colonies[0]?.viewScores?.length;
     const names=Array.from({length:views},(_,i)=>labels?.[i]||'图'+(i+1));
-    const extra=views?',匹配张数,所选张数,红度极差,'+['红度','排名'].flatMap(key=>names.map(n=>n+key)).join(','):'';
+    const groups=[...new Set(photos?.map(p=>p.round))].sort((a,b)=>a-b);
+    const columns=groups.length?['总轮数','总帧数',...groups.flatMap(n=>['配准帧数','帧数','匹配帧数','红度中位数','红度极差'].map(k=>'第'+n+'轮'+k)),
+      ...photos.map(p=>'第'+p.round+'轮帧'+p.sequence+'配准结果')]:[];
+    const outcomes=photos?.map(({registration:r})=>r.primary?'主图':r.accepted?'匹配'+r.count+'颗':'跳过-'+r.reason);
+    const summary=groups.map(n=>{
+      const group=photos.filter(p=>p.round===n);
+      return [group.filter(p=>p.registration.accepted).length,group.length];
+    });
+    function details(c){
+      if(!columns.length)return [];
+      return [groups.length,photos.length,...groups.flatMap((n,i)=>{
+        const r=c.roundStats?.find(g=>g.round===n);
+        if(r)return [...summary[i],r.matched,r.median,r.spread];
+        if(n===1)return [...summary[i],c.views||1,c.score,c.spread||0];
+        return [...summary[i],0,null,null];
+      }),...outcomes];
+    }
+    const extra=(views?',匹配张数,所选张数,红度极差,'+['红度','排名'].flatMap(key=>names.map(n=>n+key)).join(','):'')+
+      (columns.length?','+columns.join(','):'');
     const header = '排名,菌落编号,X_px,Y_px,面积_px2,圆度,校正红度,R,G,B,图宽_px,图高_px,状态,显著性,稳健z,双侧p,BH_q,整皿N,整皿中位数,MAD,稳健σ,尺度方法,显著偏红数,显著偏白数,边缘反光扣分,采样像素数'+extra;
     const records = colonies.map(c => [
       c.rank, formatId(c), c.x.toFixed(2), c.y.toFixed(2), c.area,
       c.circularity.toFixed(4), c.score.toFixed(3), ...c.rgb, width, height, statusText(c),
       significanceText(c), c.z, c.p, c.q, stats.n, stats.median, stats.mad, stats.sigma,
       stats.method, stats.red, stats.white, c.penalty||0, c.sampling?.pixels.length,
-      ...(views?[c.views,views,c.spread,...c.viewScores,...c.viewRanks]:[])
+      ...(views?[c.views,views,c.spread,...c.viewScores,...c.viewRanks]:[]),...details(c)
     ].join(','));
     return '\uFEFF' + [header, ...records].join('\r\n');
   }

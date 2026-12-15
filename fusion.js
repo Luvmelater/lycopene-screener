@@ -153,9 +153,11 @@
     return {...best,accepted:true};
   }
 
-  const maxViews=8;
-  function fuse(views){
-    if(views.length<2 || views.length>maxViews)throw new RangeError('请选择 2–'+maxViews+' 张同皿照片');
+  const maxViews=8,maxSession=24;
+  function fuse(views,rounds){
+    if(views.length<2 || views.length>(rounds?maxSession:maxViews))throw new RangeError('超出同皿融合张数限制');
+    if(rounds && (rounds.length!==views.length || rounds.some((r,i)=>!Number.isInteger(r) ||
+      r<1 || (i?r<rounds[i-1]:r!==1) || rounds.filter(n=>n===r).length>(r===1?8:7))))throw new RangeError('轮次无效');
     const [primary,...others]=views;
     // Detector lists are sorted by score. Preserve their full-list ranks
     // before computing the median and sorting the primary list again.
@@ -163,35 +165,47 @@
       viewScores:[c.score,...others.map(()=>null)],
       viewRanks:[c.rank??j+1,...others.map(()=>null)]}));
     const registrations=others.map((other,index)=>{
+      if(rounds?.[index+1]>1 && (!primary.dish || !other.dish || other.clipped))
+        return {accepted:false,count:0,reason:'未检出完整皿边'};
+      const start=Date.now();
       const {matches,...info}=register(primary,other);
+      info.elapsedMs=Date.now()-start;
       for(const {i,j} of matches){
         colonies[j].viewScores[index+1]=other.colonies[i].score;
         colonies[j].viewRanks[index+1]=other.colonies[i].rank??i+1;
       }
-      return {...info,count:matches.length};
+      return {...info,count:matches.length,meanError:matches.length?
+        matches.reduce((sum,m)=>sum+m.error,0)/matches.length:null};
     });
     for(const c of colonies){
       const scores=c.viewScores.filter(Number.isFinite).sort((a,b)=>a-b);
       c.views=scores.length;
       c.spread=scores[c.views-1]-scores[0];
       c.score=(scores[(c.views-1)>>1]+scores[c.views>>1])/2;
+      if(rounds)c.roundStats=[...new Set(rounds)].map(round=>{
+        const values=c.viewScores.filter((v,i)=>rounds[i]===round && Number.isFinite(v)).sort((a,b)=>a-b);
+        const n=values.length;
+        return {round,matched:n,total:rounds.filter(r=>r===round).length,
+          median:n?(values[(n-1)>>1]+values[n>>1])/2:null,spread:n?values[n-1]-values[0]:null};
+      });
     }
     colonies.sort((a,b)=>b.score-a.score || a.id-b.id);
     colonies.forEach((c,i)=>c.rank=i+1);
     return {...primary,colonies,stats:detector.plateStats(colonies),registrations};
   }
 
-  function analyze({frame,config,extras=[],compactViews=[]}){
-    if(extras.length+compactViews.length>=maxViews)throw new RangeError('同皿融合最多 '+maxViews+' 张');
+  function analyze({frame,config,extras=[],compactViews=[],rounds}){
+    if(extras.length>=maxViews || extras.length+compactViews.length>=(rounds?maxSession:maxViews))
+      throw new RangeError('超出同皿融合张数限制');
     const first=detector.detect(frame,config);
     if(!extras.length && !compactViews.length)return first;
-    return fuse([first,...compactViews,...extras.map(input=>detector.detect(input,{...config,compact:true}))]);
+    return fuse([first,...compactViews,...extras.map(input=>detector.detect(input,{...config,compact:true}))],rounds);
   }
   function workerSource(){
     return detector.workerSource()+'\n('+installFusion.toString()+')();\n'+
       'self.onmessage=({data})=>self.postMessage(ColonyFusion.analyze(data));';
   }
-  const api={canonical,register,fuse,analyze,workerSource,maxViews};
+  const api={canonical,register,fuse,analyze,workerSource,maxViews,maxSession};
   if(typeof module==='object' && module.exports)module.exports=api;
   else globalThis.ColonyFusion=api;
 })();

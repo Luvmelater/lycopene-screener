@@ -319,3 +319,20 @@ body[data-preview=true]{overflow:hidden}
   #frameCount{margin-bottom:14px}
   .enlarged #frameRanks span{flex-basis:12.5%}
 }
+
+#batch>div{flex-wrap:wrap;gap:4px}
+#fusionStatus{white-space:pre-line;flex:1 1 340px;min-width:0}
+#frameRanks .round{margin-top:6px;font-size:.8125rem;color:var(--muted)}
+#frameRanks span{min-width:70px}
+#frameRanks small{display:block;font-size:.75rem}
+.enlarged #frameRanks{max-height:32vh;overflow:auto}
+.sharebar{padding:0 12px 8px}
+#share{width:100%;color:var(--accent)}
+#shareState{font-size:.8125rem;color:var(--muted);margin:6px 4px 0;line-height:1.55}
+@media(min-width:360px){
+  #frameRanks .frames-5 span{min-width:0;flex-basis:20%}
+}
+@media(max-width:480px){
+  #batch .btn,#batch .textbtn{padding:0 7px}
+  #batch .textbtn .ico{display:none}
+}
