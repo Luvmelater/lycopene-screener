@@ -1,0 +1,66 @@
+.workspaces,.epModes,.epTools,.epSources,.epActions,.epReadout,.epLine{display:flex;align-items:center}
+.workspaces{border-bottom:1px solid var(--line)}
+.workspaces button,.epModes button{min-height:46px;padding:0 16px;color:var(--muted);font-weight:650}
+.workspaces button[aria-pressed=true]{color:var(--accent);box-shadow:inset 0 -3px var(--accent)}
+[data-preview=true] .workspaces{display:none}
+.epTools,.epReadout{justify-content:space-between}
+.epTools{margin:14px 0;flex-wrap:wrap;gap:10px}
+.epModes{background:var(--panel);border:1px solid var(--border);border-radius:10px;overflow:hidden}
+.epModes button[aria-pressed=true],#epCalibration [aria-pressed=true]{background:var(--selected);color:var(--accent)}
+.epSources,.epActions{gap:8px}
+#epWorkspace label{display:flex;align-items:center;white-space:nowrap}
+#epWorkspace input{background:var(--soft);border:1px solid var(--border);border-radius:8px;margin-left:8px;height:44px;padding:0 8px;font-size:1rem}
+#epId{width:9em}#epTarget{width:5em}
+#epStatus{background:var(--warm);color:var(--warn);padding:9px 14px;border-radius:9px;margin-bottom:10px;overflow-wrap:anywhere}
+.epStage{background:var(--stage);color:var(--stageInk);text-align:center;position:relative}
+#epCanvas{display:block;width:auto;height:auto;max-width:100%;max-height:57vh;margin:auto;cursor:crosshair}
+#epAim{position:absolute;left:50%;top:45%;width:94px;height:94px;transform:translate(-50%,-50%);border:2px dashed #7ee5d7;border-radius:50%}
+#epAim:before,#epAim:after{content:"";position:absolute;top:50%;left:50%;width:18px;height:2px;background:#7ee5d7;transform:translate(-50%,-50%)}
+#epAim:after{transform:translate(-50%,-50%) rotate(90deg)}
+#epPrompt{padding:230px 15px 42px}
+#epBatchInfo,#epLive,#epDetail,#epCalibration{padding:12px 16px}
+#epDetail,#epBatchInfo,#epPending,#epAlignment{overflow-wrap:anywhere}
+.epReadout strong{color:var(--accent);font-size:1.375rem;margin-left:7px}
+#epQuality,#epPending,#epLegend,#epCalibration p,#epShareState,#epDetail p{font-size:.8125rem;color:var(--muted);line-height:1.65}
+#epQuality{margin:3px 0 10px}
+#epQuality[data-warn=true]{color:var(--warn)}
+#epPending:not(:empty),#epLegend,#epShareState,#epDetail p{margin-top:6px}
+#epConfirm{flex:1}
+#epCalibration{border-top:1px solid var(--line);padding-top:0;padding-bottom:0}
+#epCalibration summary{padding:13px 0}
+#epCalibration p{margin-bottom:10px}
+#epRefState{color:var(--accent);padding-left:10px;font-weight:500}
+#epCalibration .epActions{margin-bottom:10px}
+#epCalibration .btn{flex:1}
+#epView{flex:1;min-width:0}
+#epDetail{background:var(--soft);max-height:180px;overflow:auto}
+.epLine{width:100%;min-height:48px;border-top:1px solid var(--line);padding:0 12px}
+.epLine span{width:17%;text-align:right}
+.epLine span:first-child{width:12%;text-align:left}
+.epLine span:nth-child(2){flex:1;text-align:left;overflow-wrap:anywhere;padding:6px}
+.epLine span:nth-child(3){width:22%;font-weight:650}
+.epHead{font-size:.8125rem;color:var(--muted);min-height:36px}
+#epRows{max-height:44vh;overflow-y:auto;overflow-anchor:none}
+#epRows [aria-pressed=true]{background:var(--selected);color:var(--accent)}
+#epRows p{padding:28px 16px;text-align:center;color:var(--muted)}
+#epShare{width:100%;color:var(--accent)}
+#epShareState{padding-bottom:5px}
+@media(max-width:720px){
+  .workspaces button,.epModes button,.epSources .btn{flex:1;padding:0 4px}
+  .epModes,.epSources{width:100%}
+  .epTools{margin:10px 0}
+  .epSources,.epActions{gap:5px}
+  .epSources .btn,.epActions .btn,#epViews button{padding:0 7px;font-size:.8125rem}
+  #epId{width:6.2em}#epTarget{width:3.8em}
+  #epWorkspace input{margin-left:4px}
+  #epCanvas{max-height:46vh}
+  #epBatchInfo,#epLive,#epDetail{padding:9px}
+  #epPrompt{padding:190px 12px 30px}
+  #epWorkspace .ico{margin-right:4px}
+  .epLine{padding:0 8px}
+}
+@media(max-width:365px){
+  #epWorkspace .btn .ico,#epViews .ico{display:none}
+  #epSettings{font-size:.8125rem}
+  #epId{width:5.7em}
+}

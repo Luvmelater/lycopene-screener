@@ -1,14 +1,16 @@
 <!doctype html>
 <html lang="zh-CN">
 <head>
-<meta id="assetVersion" content="6cc502b93ace">
+<meta id="assetVersion" content="eaa6aab8bf52">
 <meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
 <meta name="theme-color" content="#eff3f3"><title>LycoScope · 菌落筛选工作台</title>
 <link rel="manifest" href="./manifest.webmanifest">
 <link rel="icon" type="image/png" href="./icon-192.png">
 <link rel="apple-touch-icon" href="./icon-192.png">
-<link rel="stylesheet" href="./style.css?v=6cc502b93ace">
-<script src="./detector.js?v=6cc502b93ace" defer></script><script src="./fusion.js?v=6cc502b93ace" defer></script><script src="./demo.js?v=6cc502b93ace" defer></script><script src="./results.js?v=6cc502b93ace" defer></script><script src="./distribution.js?v=6cc502b93ace" defer></script><script src="./viewer.js?v=6cc502b93ace" defer></script><script src="./capture.js?v=6cc502b93ace" defer></script><script src="./session.js?v=6cc502b93ace" defer></script><script src="./app.js?v=6cc502b93ace" defer></script>
+<link rel="stylesheet" href="./style.css?v=eaa6aab8bf52">
+<script src="./detector.js?v=eaa6aab8bf52" defer></script><script src="./fusion.js?v=eaa6aab8bf52" defer></script><script src="./demo.js?v=eaa6aab8bf52" defer></script><script src="./results.js?v=eaa6aab8bf52" defer></script><script src="./distribution.js?v=eaa6aab8bf52" defer></script><script src="./viewer.js?v=eaa6aab8bf52" defer></script><script src="./capture.js?v=eaa6aab8bf52" defer></script><script src="./session.js?v=eaa6aab8bf52" defer></script><script src="./app.js?v=eaa6aab8bf52" defer></script>
+<link rel="stylesheet" href="./ep.css?v=eaa6aab8bf52">
+<script src="./ep.js?v=eaa6aab8bf52" defer></script><script src="./ep-ui.js?v=eaa6aab8bf52" defer></script>
 </head>
 <body>
 <header class="topbar"><div class="navwrap">
@@ -17,6 +19,11 @@
   <div class="navright"><span class="local"><b></b> 本地分析</span><button id="theme" class="help" aria-label="深色模式"><i data-icon="theme"></i></button><button id="help" class="help" aria-label="使用说明"><i data-icon="help"></i></button></div>
 </div></header>
 <main>
+  <nav class="workspaces" aria-label="筛选工作区">
+    <button id="plateTab" aria-pressed="true" aria-controls="plateWorkspace">平板菌落筛选</button>
+    <button id="epTab" aria-pressed="false" aria-controls="epWorkspace">EP 管沉淀筛选</button>
+  </nav>
+  <div id="plateWorkspace">
   <div class="intro">
     <div class="actions">
       <button id="takePhoto" class="btn primary"><i data-icon="photo"></i>拍照识别</button>
@@ -125,8 +132,88 @@
     </div>
   </div>
   <footer><i data-icon="info"></i>红度用于筛选候选菌落，番茄红素产量需独立定量验证。</footer>
+  </div>
+  <section id="epWorkspace" aria-label="EP 管沉淀筛选" hidden>
+    <div class="epTools">
+      <div class="epModes" role="group" aria-label="EP 管筛选方式">
+        <button id="epSingle" aria-pressed="true">实时逐管</button>
+        <button id="epBatch" aria-pressed="false">全图批量</button>
+      </div>
+      <div class="epSources">
+        <button id="epCamera" class="btn primary"><i data-icon="camera"></i><span id="epCameraLabel">开启相机</span></button>
+        <button id="epShoot" class="btn"><i data-icon="photo"></i>拍照</button>
+        <button id="epOpen" class="btn"><i data-icon="image"></i><span id="epOpenLabel">选择图片</span></button>
+      </div>
+    </div>
+    <input id="epFile" type="file" accept="image/*" hidden>
+    <input id="epPhoto" type="file" accept="image/*" capture="environment" hidden>
+    <video id="epVideo" playsinline muted hidden></video>
+    <p id="epStatus" role="status" hidden></p>
+    <div class="columns">
+      <div class="leftcol">
+        <section class="panel">
+          <div class="panelhead" id="epSettings">
+            <label>管号 <input id="epId" value="EP-001" maxlength="40" autocomplete="off"></label>
+            <label>每管次数 <input id="epTarget" type="number" min="1" step="1" value="3" inputmode="numeric"></label>
+          </div>
+          <div class="panelhead" id="epViews" hidden>
+            <select id="epView" aria-label="查看各角度与配准结果"></select>
+            <button class="textbtn" id="epOverlay" aria-pressed="true"><i data-icon="eye"></i>标注</button>
+            <button class="textbtn" id="epRemove">移除此图</button>
+          </div>
+          <div class="epStage">
+            <div id="epAim" aria-hidden="true"></div>
+            <canvas id="epCanvas" hidden aria-label="管尖取景与测量标注。全图可点选沉淀或从排名选择。"></canvas>
+            <p id="epPrompt">将一支管的沉淀对准圆心</p>
+          </div>
+          <div id="epLive">
+            <div class="epReadout"><span>当前红度 <strong id="epScore">—</strong></span><span id="epProgress"></span></div>
+            <p id="epQuality"></p>
+            <div class="epActions">
+              <button class="btn primary" id="epConfirm" disabled><i data-icon="check"></i>确定 / 采集本次</button>
+              <button class="btn" id="epUndo" disabled>撤销重测</button>
+              <button class="btn" id="epFinish" disabled>提前保存</button>
+            </div>
+            <p id="epPending" role="status"></p>
+          </div>
+          <div id="epBatchInfo" hidden>
+            <p id="epAlignment"></p>
+            <p id="epLegend">图上数字为排名，橙色为前三名。第一张为主图。</p>
+          </div>
+          <details id="epCalibration">
+            <summary>参考色校准 <span id="epRefState">未启用</span></summary>
+            <p>先选参考色，再点图中色块中心。白纸校正白平衡，黑色校正暗部，红色参考记为 100 分。</p>
+            <div class="epActions">
+              <button class="btn" id="epWhite">白</button><button class="btn" id="epBlack">黑</button>
+              <button class="btn" id="epRed">红</button><button class="textbtn" id="epReset">清除校准</button>
+            </div>
+            <p id="epRefHint"></p>
+          </details>
+        </section>
+      </div>
+      <section class="panel rightcol" aria-label="沉淀排名">
+        <div class="panelhead"><h2><i data-icon="rank"></i>沉淀红度排名</h2><span class="count" id="epCount"></span></div>
+        <div id="epDetail" aria-live="polite"></div>
+        <div class="epLine epHead"><span>排名</span><span>管号</span><span>中位数</span><span>极差</span><span>次数</span></div>
+        <div id="epRows"></div>
+        <div class="exportbar">
+          <button id="epCsv" class="btn"><i data-icon="file"></i>导出 CSV</button>
+          <button id="epClear" class="textbtn">新建批次</button>
+        </div>
+        <div class="sharebar">
+          <button id="epShare" class="btn"><i data-icon="upload"></i>分享至微信 / 下载 ZIP</button>
+          <p id="epShareState" role="status"></p>
+        </div>
+      </section>
+    </div>
+    <footer><i data-icon="info"></i>红度用于同批相对比较。请保持参考色、光照和曝光一致，产量需另行测定。</footer>
+  </section>
 </main>
 <dialog id="guide"><div class="panelhead"><h2>使用说明</h2><button id="closeHelp" class="help" aria-label="关闭"><i data-icon="close"></i></button></div><div class="guidebody">
+  <h3>EP 管沉淀筛选</h3>
+  <p>实时逐管时，先设置管号和每管次数。将单个沉淀对准圆心，调整角度后逐次确认。也可每次选一张照片。达到次数即保存并换号，撤销可重测上一管的末次读数。</p>
+  <p>全图批量时保持排列，拍照或多选同一组管。主图确定编号，其余图各自配准。点排名查看各图红度和名次。未匹配和已跳过的图不参与中位数，极差是最高与最低分之差。</p>
+  <p>可在参考色校准中选择任意组合。全图按相同画面位置逐图采样，移动过色块时请逐图核对。逐管校准仅影响后续读数。两种模式各自保存本页数据，关闭前请分别导出。</p>
   <h3>拍照与取图</h3><p>点“拍照识别”，拍下培养皿并确认使用照片，即可查看排名。已有照片可点“选择图片”，电脑上也可将图片拖入页面。</p>
   <h3>多张同皿融合分析</h3><p>选择同一培养皿的 2–8 张完整照片，也可打开一张后点“添加同皿照片”。第一张是主图，其他照片按点位自动旋转配准。正角为顺时针。匹配不足或方向不明确的照片会跳过。</p>
   <p>点图中菌落或排名行查看各帧的独立名次。连拍按拍摄顺序编号，主图单独标明。“未匹配”表示本帧未检出该点或未能对应，“已跳过”表示整帧未能配准。CSV 同时保留各帧红度和排名，缺失时留空。每颗取匹配红度的中位数，分差为最高与最低分之差。匹配数包含主图，分母为所选总数。仅在主图检出的菌落保留原分。坐标、放大镜与 RGB 均来自主图。请选择同一场景，避免混入不同培养皿。</p>

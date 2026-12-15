@@ -129,7 +129,7 @@
     download(blob,'zip');
     return 'download';
   }
-  const api={encode,decode,summarize,environment,bundle,share};
+  const api={encode,decode,zip,crc32,summarize,environment,bundle,share};
   if(typeof module==='object' && module.exports)module.exports=api;
   else globalThis.ColonySession=api;
 })();
