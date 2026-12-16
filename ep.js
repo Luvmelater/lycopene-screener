@@ -47,27 +47,54 @@
     }
     return calibration;
   }
+  const colorDist=(a,b)=>Math.hypot(a[0]-b[0],a[1]-b[1],a[2]-b[2]);
   function patchFits(rgb,key){
     const chroma=Math.max(...rgb)-Math.min(...rgb);
     if(key==='black')return Math.max(...rgb)<=105 && chroma<=35;
     if(key==='white')return Math.min(...rgb)>=165 && chroma<=35;
     return excess(rgb)>=15 && rgb[0]-rgb[2]>=12;
   }
+  // Estimate median color together with inner/border dispersion so patch
+  // tracking stays centered on uniform tape instead of stopping on an edge.
+  function probePatch({data,width:w,height:h},cx,cy,r,key){
+    const step=Math.max(1,Math.round(r/4)),rs=[],gs=[],bs=[];
+    for(let y=Math.max(0,cy-r);y<=Math.min(h-1,cy+r);y+=step)
+      for(let x=Math.max(0,cx-r);x<=Math.min(w-1,cx+r);x+=step){
+        const k=(y*w+x)*4;
+        rs.push(data[k]);gs.push(data[k+1]);bs.push(data[k+2]);
+      }
+    const rgb=[median(rs),median(gs),median(bs)];
+    if(!patchFits(rgb,key))return null;
+    const inner=rs.map((_,i)=>colorDist([rs[i],gs[i],bs[i]],rgb)).sort((a,b)=>a-b);
+    const innerSpread=inner[Math.floor(.8*(inner.length-1))];
+    const pad=r+Math.max(2,Math.round(r*.25)),diag=Math.round(pad*.72);
+    const ring=[[pad,0],[-pad,0],[0,pad],[0,-pad],[diag,diag],[diag,-diag],[-diag,diag],[-diag,-diag]];
+    const outer=ring.map(([dx,dy])=>{
+      const x=Math.max(0,Math.min(w-1,cx+dx)),y=Math.max(0,Math.min(h-1,cy+dy)),k=(y*w+x)*4;
+      return colorDist([data[k],data[k+1],data[k+2]],rgb);
+    }).sort((a,b)=>a-b);
+    return {rgb,innerSpread,outerSpread:outer[Math.floor(.75*(outer.length-1))]};
+  }
   function matchPatch(frame,approx,key,srcRgb){
     const {width:w,height:h}=frame,r=Math.max(2,Math.round(Math.min(w,h)*.012));
-    const cur=samplePatch(frame,approx).rgb;
-    if(patchFits(cur,key) && Math.hypot(cur[0]-srcRgb[0],cur[1]-srcRgb[1],cur[2]-srcRgb[2])<=95)return approx;
     const cx=Math.round(approx.x*(w-1)),cy=Math.round(approx.y*(h-1));
+    const cur=probePatch(frame,cx,cy,r,key);
+    if(cur && colorDist(cur.rgb,srcRgb)<=75 && cur.innerSpread<=16 && cur.outerSpread<=24)return approx;
     const reach=Math.round(Math.max(w,h)*.08),step=Math.max(2,Math.round(r*.6));
-    let best=approx,bestScore=Infinity;
+    let bestX=cx,bestY=cy,bestScore=Infinity;
+    function consider(x,y){
+      const p=probePatch(frame,x,y,r,key);
+      if(!p)return;
+      const score=colorDist(p.rgb,srcRgb)+2.5*p.innerSpread+.5*p.outerSpread+.15*Math.hypot(x-cx,y-cy);
+      if(score<bestScore){bestScore=score;bestX=x;bestY=y;}
+    }
     for(let y=Math.max(r,cy-reach);y<=Math.min(h-1-r,cy+reach);y+=step)
-      for(let x=Math.max(r,cx-reach);x<=Math.min(w-1-r,cx+reach);x+=step){
-        const pt={x:x/(w-1),y:y/(h-1)},rgb=samplePatch(frame,pt).rgb;
-        if(!patchFits(rgb,key))continue;
-        const score=Math.hypot(rgb[0]-srcRgb[0],rgb[1]-srcRgb[1],rgb[2]-srcRgb[2])+.15*Math.hypot(x-cx,y-cy);
-        if(score<bestScore){bestScore=score;best=pt;}
-      }
-    return best;
+      for(let x=Math.max(r,cx-reach);x<=Math.min(w-1-r,cx+reach);x+=step)consider(x,y);
+    if(!Number.isFinite(bestScore))return approx;
+    const fine=Math.max(1,Math.floor(step/3)),bx=bestX,by=bestY;
+    for(let y=Math.max(r,by-step);y<=Math.min(h-1-r,by+step);y+=fine)
+      for(let x=Math.max(r,bx-step);x<=Math.min(w-1-r,bx+step);x+=fine)consider(x,y);
+    return {x:bestX/(w-1),y:bestY/(h-1)};
   }
   function cloudStats(list){
     const mean=f=>list.reduce((s,p)=>s+f(p),0)/list.length;

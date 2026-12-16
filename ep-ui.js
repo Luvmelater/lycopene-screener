@@ -340,6 +340,12 @@
     else if(warns.length)notice(warns.join('；'));
     render();
   }
+  function patchDriftWarning(refCal,cal){
+    if(!refCal || !cal)return '';
+    if(Math.max(...cal.black)-Math.max(...refCal.black)>30)return '黑卡偏灰或压边，建议复核';
+    if(refCal.patches.red && cal.patches.red && Math.abs(cal.scale-refCal.scale)>refCal.scale*.35)return '红卡偏差较大，建议复核';
+    return '';
+  }
   async function importFiles(input){
     const files=Array.from(input.files);input.value='';
     if(!files.length || !visible())return;
@@ -369,7 +375,10 @@
               const baseReg=ColonyFusion.register({colonies:views[0].basePellets||views[0].pellets},{colonies:raw.pellets});
               const calReg=ColonyFusion.register({colonies:views[0].pellets},{colonies:cal.pellets});
               if(baseReg.accepted && !calReg.accepted)view={...view,calWarning:'色卡校准后配准失败，已保留原检出'};
-              else view={...cal,basePellets:raw.pellets,points:pts};
+              else{
+                const drift=patchDriftWarning(views[0].calibration,cal.calibration);
+                view={...cal,basePellets:raw.pellets,points:pts,...(drift?{calWarning:drift}:{})};
+              }
             }catch{
               view={...view,calWarning:'未自动找到色卡，已保留原图检出'};
             }
@@ -429,7 +438,10 @@
             const baseOk=i===0 || ColonyFusion.register({colonies:p0Base},{colonies:basePellets}).accepted;
             const calOk=i===0 || ColonyFusion.register({colonies:p0Cal},{colonies:cal.pellets}).accepted;
             if(baseOk && !calOk)views[i]={...ep.detect(frame,{}),basePellets,points:{},raw:v.raw,calWarning:'校准后配准失败，请切到此图重选'};
-            else views[i]={...cal,basePellets,points:pts,raw:v.raw};
+            else{
+              const drift=patchDriftWarning(srcDet.calibration,cal.calibration);
+              views[i]={...cal,basePellets,points:pts,raw:v.raw,...(drift?{calWarning:drift}:{})};
+            }
           }catch{
             views[i]={...ep.detect(frame,{}),basePellets,points:{},raw:v.raw,calWarning:'未自动找到色卡，请切到此图重选'};
           }
