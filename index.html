@@ -1,16 +1,16 @@
 <!doctype html>
 <html lang="zh-CN">
 <head>
-<meta id="assetVersion" content="eaa6aab8bf52">
+<meta id="assetVersion" content="b6026b7fceea">
 <meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
 <meta name="theme-color" content="#eff3f3"><title>LycoScope · 菌落筛选工作台</title>
 <link rel="manifest" href="./manifest.webmanifest">
 <link rel="icon" type="image/png" href="./icon-192.png">
 <link rel="apple-touch-icon" href="./icon-192.png">
-<link rel="stylesheet" href="./style.css?v=eaa6aab8bf52">
-<script src="./detector.js?v=eaa6aab8bf52" defer></script><script src="./fusion.js?v=eaa6aab8bf52" defer></script><script src="./demo.js?v=eaa6aab8bf52" defer></script><script src="./results.js?v=eaa6aab8bf52" defer></script><script src="./distribution.js?v=eaa6aab8bf52" defer></script><script src="./viewer.js?v=eaa6aab8bf52" defer></script><script src="./capture.js?v=eaa6aab8bf52" defer></script><script src="./session.js?v=eaa6aab8bf52" defer></script><script src="./app.js?v=eaa6aab8bf52" defer></script>
-<link rel="stylesheet" href="./ep.css?v=eaa6aab8bf52">
-<script src="./ep.js?v=eaa6aab8bf52" defer></script><script src="./ep-ui.js?v=eaa6aab8bf52" defer></script>
+<link rel="stylesheet" href="./style.css?v=b6026b7fceea">
+<script src="./detector.js?v=b6026b7fceea" defer></script><script src="./fusion.js?v=b6026b7fceea" defer></script><script src="./demo.js?v=b6026b7fceea" defer></script><script src="./results.js?v=b6026b7fceea" defer></script><script src="./distribution.js?v=b6026b7fceea" defer></script><script src="./viewer.js?v=b6026b7fceea" defer></script><script src="./capture.js?v=b6026b7fceea" defer></script><script src="./session.js?v=b6026b7fceea" defer></script><script src="./app.js?v=b6026b7fceea" defer></script>
+<link rel="stylesheet" href="./ep.css?v=b6026b7fceea">
+<script src="./ep.js?v=b6026b7fceea" defer></script><script src="./ep-ui.js?v=b6026b7fceea" defer></script>
 </head>
 <body>
 <header class="topbar"><div class="navwrap">
@@ -158,6 +158,7 @@
           </div>
           <div class="panelhead" id="epViews" hidden>
             <select id="epView" aria-label="查看各角度与配准结果"></select>
+            <button class="textbtn" id="epBadgeMode" aria-pressed="false">标：排名</button>
             <button class="textbtn" id="epOverlay" aria-pressed="true"><i data-icon="eye"></i>标注</button>
             <button class="textbtn" id="epRemove">移除此图</button>
           </div>
@@ -187,12 +188,15 @@
               <button class="btn" id="epWhite">白</button><button class="btn" id="epBlack">黑</button>
               <button class="btn" id="epRed">红</button><button class="textbtn" id="epReset">清除校准</button>
             </div>
+            <label class="epCheck" id="epRefScope" hidden><input id="epRefSingle" type="checkbox"> 仅调当前图（不自动同步其余角度）</label>
+            <p id="epRefValues"></p>
             <p id="epRefHint"></p>
           </details>
         </section>
       </div>
       <section class="panel rightcol" aria-label="沉淀排名">
         <div class="panelhead"><h2><i data-icon="rank"></i>沉淀红度排名</h2><span class="count" id="epCount"></span></div>
+        <div id="epMissingBar" hidden><span id="epMissingSummary"></span><button class="textbtn" id="epMissingOnly" aria-pressed="false">仅看缺图</button></div>
         <div id="epDetail" aria-live="polite"></div>
         <div class="epLine epHead"><span>排名</span><span>管号</span><span>中位数</span><span>极差</span><span>次数</span></div>
         <div id="epRows"></div>
@@ -206,6 +210,24 @@
         </div>
       </section>
     </div>
+    <figure id="epChartBox" class="panel" hidden aria-label="按摆放顺序红度柱状图">
+      <figcaption class="epChartHead">
+        <div><strong id="epChartTitle">按摆放顺序红度柱状图</strong><span id="epChartCal"></span></div>
+        <div class="epChartTools">
+          <select id="epOrderMode" aria-label="管子排列顺序">
+            <option value="col" selected>按列（左上→左下，从左到右）</option>
+            <option value="row">按行（左上→右上，从上到下）</option>
+          </select>
+          <select id="epLineMode" aria-label="参考虚线">
+            <option value="both" selected>中位数 + 平均数</option>
+            <option value="median">仅中位数</option>
+            <option value="mean">仅平均数</option>
+          </select>
+        </div>
+      </figcaption>
+      <div id="epChartPlot"></div>
+      <div id="epChartKey"></div>
+    </figure>
     <footer><i data-icon="info"></i>红度用于同批相对比较。请保持参考色、光照和曝光一致，产量需另行测定。</footer>
   </section>
 </main>

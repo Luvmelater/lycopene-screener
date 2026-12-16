@@ -32,6 +32,44 @@
 #epRefState{color:var(--accent);padding-left:10px;font-weight:500}
 #epCalibration .epActions{margin-bottom:10px}
 #epCalibration .btn{flex:1}
+.epCheck{font-size:.8125rem;color:var(--muted);gap:6px;margin-bottom:8px;cursor:pointer}
+.epCheck[hidden],#epMissingBar[hidden]{display:none}
+#epWorkspace .epCheck input{width:18px;height:18px;min-height:0;margin:0}
+#epMissingBar{display:flex;align-items:center;justify-content:space-between;gap:8px;padding:8px 16px;background:var(--soft);border-bottom:1px solid var(--line);font-size:.8125rem;color:var(--muted)}
+#epMissingOnly[aria-pressed=true]{background:var(--selected);color:var(--accent)}
+.epLine[data-missing=true] span:last-child{color:var(--warn);font-weight:650}
+#epDetail .epWarn{color:var(--warn);font-weight:600}
+#epChartBox{margin-top:16px;padding:16px}
+#epChartBox[hidden]{display:none}
+.epChartHead,.epChartTools,.epChartKey{display:flex;align-items:center;justify-content:space-between;flex-wrap:wrap;gap:10px}
+.epChartHead{margin-bottom:12px}
+.epChartHead strong{font-size:1rem;margin-right:10px}
+#epChartCal{font-size:.8125rem;color:var(--accent);font-weight:600}
+.epChartTools{gap:8px}
+#epChartPlot{position:relative;overflow-x:auto}
+#epChartPlot svg{display:block;min-width:100%}
+.epChartGrid{stroke:var(--line);stroke-width:1}
+.epChartAxis{stroke:var(--border);stroke-width:1.2}
+.epChartLabel{fill:var(--muted);font-size:11px}
+.epChartSeq{font-size:9.5px;font-variant-numeric:tabular-nums}
+#epRefValues{color:var(--ink)!important;font-weight:500}
+.epBar{fill:var(--accent);opacity:.72;cursor:pointer}
+.epBar[data-top=true]{fill:#d97706;opacity:.85}
+.epBar[data-selected=true]{fill:#102438;opacity:1;stroke:var(--accent);stroke-width:1.5}
+[data-theme=dark] .epBar[data-selected=true]{fill:#ffffff}
+.epChartMedian{stroke:#0f766e;stroke-width:1.8;stroke-dasharray:6 4}
+.epChartMean{stroke:#d97706;stroke-width:1.8;stroke-dasharray:2 3}
+.epChartMedianText{fill:#0f766e;font-size:11px;font-weight:650}
+.epChartMeanText{fill:#d97706;font-size:11px;font-weight:650}
+[data-theme=dark] .epChartMedian{stroke:#5eead4}
+[data-theme=dark] .epChartMedianText{fill:#5eead4}
+#epChartKey{display:flex;align-items:center;justify-content:space-between;flex-wrap:wrap;gap:10px;margin-top:8px;font-size:.8125rem;color:var(--muted)}
+.epKeyItem b{margin-left:4px;color:var(--ink)}
+@media(max-width:720px){
+  #epChartBox{padding:12px}
+  .epChartTools{width:100%}
+  .epChartTools select{flex:1;min-width:0}
+}
 #epView{flex:1;min-width:0}
 #epDetail{background:var(--soft);max-height:180px;overflow:auto}
 .epLine{width:100%;min-height:48px;border-top:1px solid var(--line);padding:0 12px}

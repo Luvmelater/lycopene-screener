@@ -9,10 +9,11 @@
   const press=(id,value)=>$(id).setAttribute('aria-pressed',value);
   const notice=text=>{set('epStatus',text);$('epStatus').hidden=!text;};
   const singleState=()=>({points:{},frame:null,result:null,selected:null,queue:ep.queue()});
-  const batchState=()=>({points:{},frame:null,selected:null,views:[],index:0,overlay:true,...ep.fuse([])});
+  const batchState=()=>({points:{},frame:null,selected:null,views:[],index:0,overlay:true,missingOnly:false,badgeSeq:false,...ep.fuse([],{peer:true})});
   let single=singleState(),batch=batchState(),many=false,reference='',busy=false;
   let stream=null,timer,epoch=0,starting=false;
   const active=()=>many?batch:single;
+  const activePoints=()=>many?(batch.views[batch.index]?.points||batch.points):single.points;
   const rows=()=>many?batch.rows:single.queue.rows;
   const current=()=>many?batch.views[batch.index]:single.result;
   const reading=()=>single.result?.pellets[0];
@@ -20,29 +21,33 @@
   let labels=[];
 
   function controls(){
-    const pending=single.queue.pending.length;
+    const pending=single.queue.pending.length,pts=activePoints(),cal=current()?.calibration?.patches;
     for(const id of ['epSingle','epBatch','epOpen','epShoot','epCamera','epClear','epUndo','epFinish',
-      'epView','epRemove','epWhite','epBlack','epRed','epReset','epShare','epCsv'])$(id).disabled=busy;
+      'epView','epRemove','epWhite','epBlack','epRed','epReset','epShare','epCsv','epMissingOnly','epRefSingle','epBadgeMode','epOrderMode','epLineMode'])$(id).disabled=busy;
     $('epConfirm').disabled=busy || !reading() || !!reference;
     $('epId').disabled=$('epTarget').disabled=busy || !!pending;
     $('epFinish').disabled=busy || !pending;
     $('epUndo').disabled=busy || !(pending || single.queue.rows.length);
     $('epShare').disabled=$('epCsv').disabled=busy || !rows().length;
     $('epWhite').disabled=$('epBlack').disabled=$('epRed').disabled=busy || !active().frame;
-    $('epClear').disabled=busy || !(active().frame || rows().length || (!many && pending) || Object.keys(active().points).length);
+    $('epClear').disabled=busy || !(active().frame || rows().length || (!many && pending) || Object.keys(pts).length);
     $('epViews').hidden=!many || !batch.views.length;
+    $('epRefScope').hidden=!many || batch.views.length<2;
     $('epSettings').hidden=$('epLive').hidden=$('epCamera').hidden=many;
     $('epBatchInfo').hidden=!many;
     $('epFile').multiple=many;
-    press('epSingle',!many);press('epBatch',many);press('epOverlay',batch.overlay);
+    press('epSingle',!many);press('epBatch',many);press('epOverlay',batch.overlay);press('epBadgeMode',batch.badgeSeq);
+    set('epBadgeMode',batch.badgeSeq?'标：顺位':'标：排名');
     set('epCameraLabel',starting?'取消开启':stream?'关闭相机':'开启相机');
     set('epOpenLabel',many && batch.views.length?'添加角度':'选择图片');
     set('epProgress','已采集 '+pending+' / '+$('epTarget').value+' 次');
     set('epPending',single.queue.pending.map((p,i)=>'第'+(i+1)+'次 '+score(p.score)).join('　'));
     for(const key in names)press('ep'+key[0].toUpperCase()+key.slice(1),key===reference);
-    set('epRefState',Object.keys(active().points).map(k=>names[k]).join(' · ')||'未启用');
+    set('epRefState',Object.keys(pts).map(k=>names[k]).join(' · ')||'未启用');
+    const picked=cal?['white','black','red'].filter(k=>cal[k]).map(k=>names[k]+' RGB('+cal[k].rgb.map(Math.round).join(',')+')✓').join(' · '):'';
+    set('epRefValues',(picked?'已采样：'+picked+' ｜ ':'')+'合格标准：黑最亮 ≤ 120（推荐哑光黑胶带），白比黑三通道差 ≥ 65（推荐纯白无字纸），红校正红度 ≥ 12 且红蓝差 ≥ 10（推荐纯正红胶带/红卡）');
     set('epRefHint',reference?'请在图上点选'+names[reference]+'色区域，再按同一按钮可取消。':
-      many?'固定参考色位置。选点会重新分析所有图片，请切换各图核对。':'位置沿用至下次取图，仅对后续采集生效。');
+      many?($('epRefSingle').checked?'当前仅调整本图参考色，不影响其他角度。':'默认按几何对齐自动同步各图参考色；若某张色卡移出画面可切到该图单独微调。'):'位置沿用至下次取图，仅对后续采集生效。');
   }
 
   // Prefer the top of each tip. Shift to a free side near edges and in
@@ -83,24 +88,28 @@
       ctx.strokeStyle='#82ffed';ctx.setLineDash([5*unit,4*unit]);
       ctx.beginPath();ctx.arc(w/2,h/2,.12*side,0,2*Math.PI);ctx.stroke();ctx.setLineDash([]);
     }
-    const primary=many && batch.index===0;
-    const list=primary?batch.rows:view?.pellets||[];
-    const selectedRank=primary?null:batch.rows.find(p=>p.id===selected)?.viewRanks[batch.index];
+    const list=view?.pellets||[];
+    const unmatched=new Set(many?(batch.registrations[batch.index]?.unmatchedRanks||[]):[]);
     for(const p of list){
       if(many && !batch.overlay)break;
-      const focus=many && (primary?p.id===selected:p.rank===selectedRank);
-      const color=focus?'#fff':!many?'#71ffda':p.rank<=3?'#ffb659':'#70d7ff';
+      const row=many?batch.rows.find(r=>r.viewRanks[batch.index]===p.rank):null;
+      const focus=many && row?.id===selected;
+      const miss=many && unmatched.has(p.rank);
+      const badgeRank=row?row.rank:p.rank,badgeText=many?(batch.badgeSeq?(row?row.seq:'未'):badgeRank):'';
+      const color=focus?'#fff':!many?'#71ffda':miss?'#ff8b6a':badgeRank<=3?'#ffb659':'#70d7ff';
       ctx.beginPath();ctx.ellipse(p.x,p.y,p.a,p.b,p.angle,0,2*Math.PI);
       ctx.strokeStyle='#102438';ctx.lineWidth=3*unit;ctx.stroke();
+      if(miss)ctx.setLineDash([4*unit,3*unit]);
       ctx.strokeStyle=color;ctx.lineWidth=1.5*unit;ctx.stroke();
+      if(miss)ctx.setLineDash([]);
       if(!many)continue;
       const label=placeLabel(p,list,w,h,10*unit),{x,y,r}=label;
-      labels.push(label);
+      labels.push({...label,rowId:row?.id||null,pelletRank:p.rank});
       ctx.beginPath();ctx.arc(x,y,r,0,2*Math.PI);
       ctx.fillStyle=focus?'#fff':'#102438';ctx.fill();
       ctx.fillStyle=focus?'#102438':color;ctx.textAlign='center';ctx.textBaseline='middle';
-      ctx.font='bold '+(p.rank>=100?10:13)*unit+'px sans-serif';
-      ctx.fillText(p.rank,x,y);
+      ctx.font='bold '+(Number(badgeText)>=100?10:13)*unit+'px sans-serif';
+      ctx.fillText(badgeText,x,y);
     }
     for(const [key,{x,y,radius}] of Object.entries(view?.calibration.patches||{})){
       ctx.lineWidth=2*unit;ctx.strokeStyle='#ffec70';
@@ -130,10 +139,23 @@
   }
 
   function ranking(){
-    const list=rows(),state=active();
-    const chosen=list.find(p=>p.id===state.selected)||list[0];
+    const list=rows(),state=active(),total=many?batch.views.length:0;
+    const ordered=many && list.length?ep.spatialOrder(list,$('epOrderMode').value||'col'):[];
+    const missingList=total>1?list.filter(p=>p.views<total):[];
+    if(!missingList.length)batch.missingOnly=false;
+    const shown=(many && batch.missingOnly)?missingList:list;
+    const chosen=shown.find(p=>p.id===state.selected)||shown[0]||list[0];
     state.selected=chosen?.id;
     set('epCount',list.length+' 管');
+    $('epMissingBar').hidden=!(many && total>1);
+    if(many && total>1){
+      set('epMissingSummary',missingList.length?
+        '全匹配 '+(list.length-missingList.length)+' 管 · 缺图 '+missingList.length+' 管':
+        '全部 '+list.length+' 管均完整匹配');
+      $('epMissingOnly').disabled=!missingList.length;
+      $('epMissingOnly').textContent=missingList.length?'仅看缺图 ('+missingList.length+')':'仅看缺图';
+      press('epMissingOnly',batch.missingOnly);
+    }
     const table=$('epRows'),detail=$('epDetail');
     table.textContent='';detail.textContent='';
     function line(parent,tag,text){
@@ -141,37 +163,80 @@
       item.textContent=text;parent.append(item);return item;
     }
     detail.hidden=!chosen;
-    if(!chosen)line(table,'p',many?'载入主图后，点选沉淀核对各图排名。':'保存第一管后，排名会按红度从高到低更新。');
+    if(!chosen)line(table,'p',many?'载入照片后，点选沉淀核对各图红度。':'保存第一管后，排名会按红度从高到低更新。');
     else{
       line(detail,'strong',chosen.id+' · 第 '+chosen.rank+' 名 · 中位数 '+score(chosen.score));
+      const gridPos=ordered.find(o=>o.id===chosen.id);
+      if(gridPos)line(detail,'p','摆放顺位：第 '+gridPos.seq+' 管（第 '+gridPos.gridCol+' 列第 '+gridPos.gridRow+' 行）');
+      if(many && total>1 && chosen.views<total){
+        const missed=chosen.viewScores.map((v,i)=>v==null?'图 '+(i+1)+(batch.registrations[i]?.accepted?'（未匹配）':'（整图跳过）'):null).filter(Boolean);
+        line(detail,'p','缺失 '+(total-chosen.views)+' 张：'+missed.join('、')).className='epWarn';
+      }
       const parts=chosen.viewScores.map((v,i)=>{
         const info=many?chosen.viewWarnings[i]:chosen.readings[i].warnings;
-        const value=v==null?(batch.registrations[i-1]?.accepted?'未匹配':'已跳过'):
-          score(v)+(many?'（第 '+chosen.viewRanks[i]+' 名）':'');
+        const value=v==null?(batch.registrations[i]?.accepted?'未匹配':'已跳过'):
+          score(v)+(many?'（图内第 '+chosen.viewRanks[i]+' 名）':'');
         return (many?'图 '+(i+1):'第 '+(i+1)+' 次')+' '+value+(info?.length?' · '+info.join('、'):'');
       });
       for(const part of parts)line(detail,'p',part);
     }
-    for(const p of list){
+    for(const p of shown){
       const button=line(table,'button','');
       button.className='epLine';button.setAttribute('aria-pressed',p===chosen);
+      if(many && total>1 && p.views<total)button.dataset.missing='true';
       for(const text of [p.rank,p.id,score(p.score),p.views>1?score(p.spread):'—',p.views+'/'+(p.target??p.viewScores.length)])
         line(button,'span',text);
-      button.onclick=()=>{state.selected=p.id;ranking();draw();table.children[p.rank-1]?.focus?.({preventScroll:true});};
+      button.onclick=()=>{state.selected=p.id;ranking();draw();button.focus?.({preventScroll:true});};
     }
     if(many){
       $('epView').textContent='';
       const status=batch.views.map((view,i)=>{
-        const r=batch.registrations[i-1];
-        const label=i===0?'主图 · '+view.pellets.length+' 管':'图 '+(i+1)+' · '+(r.accepted?'匹配 '+r.count+' 管':'跳过 · '+r.reason);
+        const r=batch.registrations[i];
+        const miss=r?.accepted && r.total>r.count?'（未匹配 '+(r.total-r.count)+' 管）':'';
+        const cal=view.calWarning?'（'+view.calWarning+'）':'';
+        const label=total===1?'图 1 · '+view.pellets.length+' 管'+cal:
+          '图 '+(i+1)+' · '+(r?.accepted?'检出 '+r.total+' / 匹配 '+r.count+' 管'+miss:'跳过 · '+r?.reason)+cal;
         const option=line($('epView'),'option',label);option.value=String(i);
         return label;
       });
       $('epView').value=String(batch.index);
-      set('epAlignment',status.join('　')||'首张确定编号，后续照片按位置配准。');
-      set('epLegend',(batch.index?'副图数字为本图排名':'主图数字为最终排名')+'。前三名标橙色，选中项改标白色。点排名可核对各图。');
+      set('epAlignment',status.join('　')||'上传多张同排照片，全部平等融合、互为补充。');
+      set('epLegend','全部照片平等融合（无主图限制）。圆圈数字为'+(batch.badgeSeq?'摆放顺位':'综合排名')+'，前三标橙色，选中标白色，虚线珊瑚圈为未匹配点。');
     }
     controls();
+    renderChart(ordered,chosen?.id);
+  }
+  function renderChart(ordered,chosenId){
+    const box=$('epChartBox');
+    if(!many || !ordered?.length){box.hidden=true;$('epChartPlot').innerHTML='';$('epChartKey').innerHTML='';return;}
+    box.hidden=false;
+    const pts=activePoints(),lineMode=$('epLineMode').value||'both',st=ep.chartStats(ordered);
+    set('epChartTitle','按摆放顺位红度柱状图（'+ordered.length+' 管）');
+    set('epChartCal',pts.red?'色卡已校准（红卡=100）':(pts.white||pts.black)?'黑白参考已校准':'未启用色卡校准');
+    const left=36,right=64,top=18,bottom=28,minSlot=ordered.length>30?16:22;
+    const vw=Math.max(560,ordered.length*minSlot+left+right),vh=196;
+    const pw=vw-left-right,ph=vh-top-bottom,yMax=Math.max(10,(st.max||0)*1.12);
+    const yOf=v=>(top+ph*(1-Math.max(0,v)/yMax)).toFixed(1);
+    const slot=pw/ordered.length,barW=Math.max(6,Math.min(26,slot*.72));
+    const grid=[0,yMax/2,yMax].map(v=>`<line class="epChartGrid" x1="${left}" x2="${left+pw}" y1="${yOf(v)}" y2="${yOf(v)}"/><text class="epChartLabel" x="${left-4}" y="${Number(yOf(v))+4}" text-anchor="end">${v.toFixed(0)}</text>`).join('');
+    const bars=ordered.map((p,i)=>{
+      const x=(left+(i+.5)*slot-barW/2).toFixed(1),y=yOf(p.score),h=Math.max(1,top+ph-Number(y)).toFixed(1);
+      return `<rect class="epBar" data-id="${p.id}" data-top="${p.rank<=3}" data-selected="${p.id===chosenId}" x="${x}" y="${y}" width="${barW.toFixed(1)}" height="${h}"><title>顺位 ${p.seq}（第${p.gridCol}列第${p.gridRow}行）· 红度 ${score(p.score)} · 总排名 #${p.rank}</title></rect>`;
+    }).join('');
+    const xTicks=ordered.map((p,i)=>{
+      const x=(left+(i+.5)*slot).toFixed(1);
+      return `<text class="epChartLabel epChartSeq" x="${x}" y="${vh-7}" text-anchor="middle">${p.seq}</text>`;
+    }).join('');
+    const ym=Number(yOf(st.median)),ymean=Number(yOf(st.mean));
+    const close=lineMode==='both' && Math.abs(ym-ymean)<12;
+    const ymText=(close && ym<=ymean)?ym-5:(close?ym+10:ym+4);
+    const ymeanText=(close && ymean<ym)?ymean-5:(close?ymean+10:ymean+4);
+    const medLine=lineMode==='mean'?'':`<line class="epChartMedian" x1="${left}" x2="${left+pw}" y1="${ym.toFixed(1)}" y2="${ym.toFixed(1)}"/><text class="epChartMedianText" x="${left+pw+4}" y="${ymText.toFixed(1)}">中位 ${score(st.median)}</text>`;
+    const meanLine=lineMode==='median'?'':`<line class="epChartMean" x1="${left}" x2="${left+pw}" y1="${ymean.toFixed(1)}" y2="${ymean.toFixed(1)}"/><text class="epChartMeanText" x="${left+pw+4}" y="${ymeanText.toFixed(1)}">均值 ${score(st.mean)}</text>`;
+    $('epChartPlot').innerHTML=`<svg viewBox="0 0 ${vw} ${vh}" width="${vw}" height="${vh}" role="img" aria-label="按摆放顺位绘制的红度柱状图，中位数 ${score(st.median)}，平均数 ${score(st.mean)}">${grid}${bars}<line class="epChartAxis" x1="${left}" x2="${left+pw}" y1="${top+ph}" y2="${top+ph}"/>${medLine}${meanLine}${xTicks}</svg>`;
+    const cur=ordered.find(o=>o.id===chosenId);
+    $('epChartKey').innerHTML=(cur?`<span class="epKeyItem">当前选中<b>顺位 #${cur.seq}（${cur.gridCol}列${cur.gridRow}行）· 红度 ${score(cur.score)}</b></span>`:'')+
+      `<span><span class="epKeyItem">中位数<b>${score(st.median)}</b></span>　<span class="epKeyItem">平均数<b>${score(st.mean)}</b></span>　<span class="epKeyItem">最高<b>${score(st.max)}</b></span>　<span class="epKeyItem">最低<b>${score(st.min)}</b></span></span>`;
   }
   function render(){
     ranking();showFrame(active().frame);
@@ -199,6 +264,19 @@
   $('epBatch').onclick=()=>switchMode(true);
   $('epSingle').onclick=()=>switchMode(false);
   $('epTarget').oninput=controls;
+  $('epRefSingle').onchange=controls;
+  $('epMissingOnly').onclick=()=>{batch.missingOnly=!batch.missingOnly;ranking();};
+  $('epBadgeMode').onclick=()=>{batch.badgeSeq=!batch.badgeSeq;controls();draw();ranking();};
+  $('epOrderMode').onchange=()=>{
+    if(many && batch.views.length){batch.selected=null;commitBatch(batch.views,batch.index,batch.frame);}
+    else ranking();
+  };
+  $('epLineMode').onchange=ranking;
+  $('epChartPlot').onclick=event=>{
+    const id=event.target?.dataset?.id||event.target?.getAttribute?.('data-id');
+    if(!id)return;
+    batch.selected=id;ranking();draw();
+  };
   $('epOverlay').onclick=()=>{batch.overlay=!batch.overlay;press('epOverlay',batch.overlay);draw();};
   window.addEventListener('pagehide',stop);
 
@@ -256,8 +334,10 @@
   };
 
   function commitBatch(views,index,frame,points=batch.points){
-    batch={...batch,views,index,points,frame,...ep.fuse(views)};
-    if(views.length && !views[0].pellets.length)notice('主图未检出沉淀，请检查光照、校准区域或更换主图。');
+    batch={...batch,views,index,points,frame,...ep.fuse(views,{peer:true,orderMode:$('epOrderMode').value||'col'})};
+    const warns=views.map((v,i)=>v.calWarning?'图'+(i+1)+'（'+v.calWarning+'）':null).filter(Boolean);
+    if(views.length && !batch.rows.length)notice('未检出沉淀，请检查光照或参考色校准区域。');
+    else if(warns.length)notice(warns.join('；'));
     render();
   }
   async function importFiles(input){
@@ -265,7 +345,9 @@
     if(!files.length || !visible())return;
     stop();reference='';
     return run(async()=>{
-      const views=batch.views.slice();
+      const views=batch.views.slice(),template=views[0]?.points||batch.points;
+      const hasCal=many && Object.keys(template).length>0;
+      const refFrame=hasCal && views.length?(batch.index===0 && batch.frame?batch.frame:await session.decode(views[0].raw)):null;
       let first;
       try{
         for(const [index,file] of files.entries()){
@@ -278,7 +360,20 @@
           }finally{URL.revokeObjectURL(url);}
           if(!many){read(frame);return;}
           if(!first)first=frame;
-          const view=ep.detect(frame,batch.points);
+          const raw=ep.detect(frame,{});
+          let view={...raw,basePellets:raw.pellets,points:{}};
+          if(hasCal && refFrame && views.length){
+            const pts=ep.syncPatches(refFrame,{pellets:views[0].basePellets||views[0].pellets,calibration:views[0].calibration},template,frame,raw);
+            try{
+              const cal=ep.detect(frame,pts);
+              const baseReg=ColonyFusion.register({colonies:views[0].basePellets||views[0].pellets},{colonies:raw.pellets});
+              const calReg=ColonyFusion.register({colonies:views[0].pellets},{colonies:cal.pellets});
+              if(baseReg.accepted && !calReg.accepted)view={...view,calWarning:'色卡校准后配准失败，已保留原检出'};
+              else view={...cal,basePellets:raw.pellets,points:pts};
+            }catch{
+              view={...view,calWarning:'未自动找到色卡，已保留原图检出'};
+            }
+          }
           views.push({...view,raw:await session.encode(frame)});
         }
         notice('');
@@ -300,18 +395,46 @@
   $('epRemove').onclick=()=>run(async()=>{
     const views=batch.views.filter((_,i)=>i!==batch.index);
     const frame=views.length?await session.decode(views[0].raw):null;
-    batch.selected=null;commitBatch(views,0,frame);
+    batch.selected=null;commitBatch(views,0,frame,views[0]?.points||{});
   });
 
   function calibrate(points){
     return run(async()=>{
       if(many){
-        const views=[];
-        for(const [i,view] of batch.views.entries()){
-          const frame=i===batch.index?batch.frame:await session.decode(view.raw);
-          views.push({...ep.detect(frame,points),raw:view.raw});
+        const srcIdx=batch.index,srcView=batch.views[srcIdx],hasPts=Object.keys(points).length>0;
+        const srcBase=srcView.basePellets||(Object.keys(srcView.points||{}).length?ep.detect(batch.frame,{}).pellets:srcView.pellets);
+        const srcDet=ep.detect(batch.frame,points);
+        const updatedSrc={...srcDet,basePellets:srcBase,points,raw:srcView.raw};
+        if($('epRefSingle').checked && hasPts){
+          const views=batch.views.map((v,i)=>i===srcIdx?updatedSrc:v);
+          commitBatch(views,srcIdx,batch.frame,views[0]?.points||points);
+          return;
         }
-        commitBatch(views,batch.index,batch.frame,points);
+        const order=batch.views.map((_,i)=>i).filter(i=>i!==srcIdx);
+        const views=new Array(batch.views.length);
+        views[srcIdx]=updatedSrc;
+        for(const i of order){
+          const v=batch.views[i],frame=await session.decode(v.raw);
+          const baseDet=v.basePellets?{...ep.detect(frame,{}),pellets:v.basePellets}:Object.keys(v.points||{}).length?ep.detect(frame,{}):v;
+          const basePellets=baseDet.pellets;
+          if(!hasPts){
+            views[i]={...(Object.keys(v.points||{}).length?ep.detect(frame,{}):v),basePellets,points:{},raw:v.raw};
+            continue;
+          }
+          const pts=ep.syncPatches(batch.frame,{pellets:srcBase,calibration:srcDet.calibration},points,frame,{pellets:basePellets});
+          try{
+            const cal=ep.detect(frame,pts);
+            const p0Base=i===0?basePellets:(views[0].basePellets||views[0].pellets);
+            const p0Cal=i===0?cal.pellets:views[0].pellets;
+            const baseOk=i===0 || ColonyFusion.register({colonies:p0Base},{colonies:basePellets}).accepted;
+            const calOk=i===0 || ColonyFusion.register({colonies:p0Cal},{colonies:cal.pellets}).accepted;
+            if(baseOk && !calOk)views[i]={...ep.detect(frame,{}),basePellets,points:{},raw:v.raw,calWarning:'校准后配准失败，请切到此图重选'};
+            else views[i]={...cal,basePellets,points:pts,raw:v.raw};
+          }catch{
+            views[i]={...ep.detect(frame,{}),basePellets,points:{},raw:v.raw,calWarning:'未自动找到色卡，请切到此图重选'};
+          }
+        }
+        commitBatch(views,srcIdx,batch.frame,points);
       }else{
         const result=single.frame?ep.detect(single.frame,points,true):null;
         single.points=points;single.result=result;preview();
@@ -329,18 +452,17 @@
     const box=canvas.getBoundingClientRect();
     const x=(event.clientX-box.left)/box.width,y=(event.clientY-box.top)/box.height;
     if(reference){
-      const points={...active().points,[reference]:{x,y}};
+      const points={...activePoints(),[reference]:{x,y}};
       reference='';return calibrate(points);
     }
     if(!many)return;
     const {width,height,pellets}=current();
     const dist=p=>Math.hypot(x*width-p.x,y*height-p.y);
     const label=labels.find(q=>dist(q)<=q.r);
-    const list=batch.index?pellets:batch.rows;
-    const hit=label?list.find(p=>p.rank===label.rank):list.slice().sort((a,b)=>dist(a)-dist(b))[0];
+    const hit=label?pellets.find(p=>p.rank===label.pelletRank):pellets.slice().sort((a,b)=>dist(a)-dist(b))[0];
     if(!hit || (!label && dist(hit)>Math.max(hit.a*2,Math.min(width,height)*.04)))return;
-    const selected=batch.index?batch.rows.find(p=>p.viewRanks[batch.index]===hit.rank):hit;
-    if(!selected){notice('此位置未匹配主图。');return;}
+    const selected=label?.rowId?batch.rows.find(r=>r.id===label.rowId):batch.rows.find(p=>p.viewRanks[batch.index]===hit.rank);
+    if(!selected){notice('本图第 '+hit.rank+' 名（红度 '+score(hit.score)+'）未匹配到其余图片，可能该管位置偏离较大。');return;}
     batch.selected=selected.id;ranking();draw();
     $('epRows').children[selected.rank-1]?.scrollIntoView?.({block:'nearest'});
   };

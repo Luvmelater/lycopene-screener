@@ -17,30 +17,89 @@
 
   // Positions are fractions of the full frame, so the same fixed patches can
   // be resampled independently even if the working resolution changes.
-  function calibrate({data,width,height},points={}){
-    const patches={},radius=Math.max(2,Math.round(Math.min(width,height)*.012));
+  function samplePatch({data,width,height},point){
+    const radius=Math.max(2,Math.round(Math.min(width,height)*.012));
+    const x=Math.round(point.x*(width-1)),y=Math.round(point.y*(height-1)),colors=[];
+    for(let j=Math.max(0,y-radius);j<=Math.min(height-1,y+radius);j++)
+      for(let i=Math.max(0,x-radius);i<=Math.min(width-1,x+radius);i++){
+        const k=(j*width+i)*4;
+        colors.push([data[k],data[k+1],data[k+2]]);
+      }
+    return {x,y,radius,rgb:rgbMedian(colors)};
+  }
+  function calibrate(frame,points={}){
+    const patches={},fmt=c=>c.map(v=>Math.round(v)).join(',');
     for(const key of ['white','black','red']){
-      const p=points[key];
-      if(!p)continue;
-      const x=Math.round(p.x*(width-1)),y=Math.round(p.y*(height-1)),colors=[];
-      for(let j=Math.max(0,y-radius);j<=Math.min(height-1,y+radius);j++)
-        for(let i=Math.max(0,x-radius);i<=Math.min(width-1,x+radius);i++){
-          const k=(j*width+i)*4;
-          colors.push([data[k],data[k+1],data[k+2]]);
-        }
-      patches[key]={x,y,radius,rgb:rgbMedian(colors)};
+      if(points[key])patches[key]=samplePatch(frame,points[key]);
     }
     const black=patches.black?.rgb||[0,0,0],white=patches.white?.rgb;
-    if(Math.max(...black)>120)throw Error('黑色参考过亮，请重新选点');
-    if(white && channels.some(i=>white[i]-black[i]<65))throw Error('白色参考偏暗，请重新选点');
+    if(Math.max(...black)>120)throw Error('黑色参考过亮（当前 RGB '+fmt(black)+'，最亮通道需 ≤ 120），请点深黑色哑光纸或黑胶带');
+    if(white && channels.some(i=>white[i]-black[i]<65)){
+      const gap=Math.min(...channels.map(i=>Math.round(white[i]-black[i])));
+      throw Error('白色参考偏暗或与黑基准太近（当前 RGB '+fmt(white)+'，三通道差最小仅 '+gap+'，需 ≥ 65），请点纯白无字区');
+    }
     const gain=channels.map(i=>white?255/(white[i]-black[i]):1);
     const calibration={patches,black,gain,scale:1};
     if(patches.red){
       const red=correct(patches.red.rgb,calibration),value=excess(red);
-      if(value<12 || red[0]-red[2]<10)throw Error('红色参考偏淡，请重新选点');
+      if(value<12 || red[0]-red[2]<10)throw Error('红色参考偏淡或偏蓝（当前 RGB '+fmt(patches.red.rgb)+'，红度 '+value.toFixed(1)+'、红蓝差 '+Math.round(red[0]-red[2])+'，需红度 ≥ 12 且 R-B ≥ 10），请改点纯正红胶带/红卡');
       calibration.scale=100/value;
     }
     return calibration;
+  }
+  function patchFits(rgb,key){
+    const chroma=Math.max(...rgb)-Math.min(...rgb);
+    if(key==='black')return Math.max(...rgb)<=105 && chroma<=35;
+    if(key==='white')return Math.min(...rgb)>=165 && chroma<=35;
+    return excess(rgb)>=15 && rgb[0]-rgb[2]>=12;
+  }
+  function matchPatch(frame,approx,key,srcRgb){
+    const {width:w,height:h}=frame,r=Math.max(2,Math.round(Math.min(w,h)*.012));
+    const cur=samplePatch(frame,approx).rgb;
+    if(patchFits(cur,key) && Math.hypot(cur[0]-srcRgb[0],cur[1]-srcRgb[1],cur[2]-srcRgb[2])<=95)return approx;
+    const cx=Math.round(approx.x*(w-1)),cy=Math.round(approx.y*(h-1));
+    const reach=Math.round(Math.max(w,h)*.08),step=Math.max(2,Math.round(r*.6));
+    let best=approx,bestScore=Infinity;
+    for(let y=Math.max(r,cy-reach);y<=Math.min(h-1-r,cy+reach);y+=step)
+      for(let x=Math.max(r,cx-reach);x<=Math.min(w-1-r,cx+reach);x+=step){
+        const pt={x:x/(w-1),y:y/(h-1)},rgb=samplePatch(frame,pt).rgb;
+        if(!patchFits(rgb,key))continue;
+        const score=Math.hypot(rgb[0]-srcRgb[0],rgb[1]-srcRgb[1],rgb[2]-srcRgb[2])+.15*Math.hypot(x-cx,y-cy);
+        if(score<bestScore){bestScore=score;best=pt;}
+      }
+    return best;
+  }
+  function cloudStats(list){
+    const mean=f=>list.reduce((s,p)=>s+f(p),0)/list.length;
+    const cx=mean(p=>p.x),cy=mean(p=>p.y);
+    return {cx,cy,scale:Math.sqrt(2*mean(p=>(p.x-cx)**2+(p.y-cy)**2))};
+  }
+  function syncPatches(srcFrame,srcView,srcPoints,dstFrame,dstView){
+    const mapped={};
+    if(!srcPoints || !Object.keys(srcPoints).length)return mapped;
+    let reg=null;
+    if(srcView?.pellets?.length>=6 && dstView?.pellets?.length>=6){
+      reg=fusion.register({colonies:srcView.pellets},{colonies:dstView.pellets});
+      if(!reg.accepted)reg=null;
+    }
+    const sc=reg?cloudStats(srcView.pellets):null,dc=reg?cloudStats(dstView.pellets):null;
+    for(const key of ['white','black','red']){
+      const p=srcPoints[key];
+      if(!p)continue;
+      let approx=p;
+      if(reg && sc.scale>0 && dc.scale>0){
+        const u=(p.x*(srcFrame.width-1)-sc.cx)/sc.scale,v=(p.y*(srcFrame.height-1)-sc.cy)/sc.scale,m=reg.matrix;
+        const a11=m[0]-u*m[6],a12=m[1]-u*m[7],b1=u-m[2],a21=m[3]-v*m[6],a22=m[4]-v*m[7],b2=v-m[5];
+        const det=a11*a22-a12*a21;
+        if(Math.abs(det)>1e-8){
+          const x=(b1*a22-b2*a12)/det*dc.scale+dc.cx,y=(a11*b2-a21*b1)/det*dc.scale+dc.cy;
+          approx={x:Math.max(0,Math.min(1,x/(dstFrame.width-1))),y:Math.max(0,Math.min(1,y/(dstFrame.height-1)))};
+        }
+      }
+      const srcRgb=srcView?.calibration?.patches?.[key]?.rgb||samplePatch(srcFrame,p).rgb;
+      mapped[key]=matchPatch(dstFrame,approx,key,srcRgb);
+    }
+    return mapped;
   }
   function correct(rgb,{black,gain}){
     return channels.map(i=>Math.max(0,rgb[i]-black[i])*gain[i]);
@@ -147,7 +206,101 @@
     const scores=values.filter(Number.isFinite);
     return {score:median(scores),spread:Math.max(...scores)-Math.min(...scores),views:scores.length,viewScores:values};
   }
-  function fuse(views){
+  function pitchOf(list){
+    if(list.length<2)return 0;
+    return median(list.map(p=>Math.min(...list.filter(q=>q!==p).map(q=>distance(p,q.x,q.y)))));
+  }
+  function mapForward(p,srcStats,m,dstStats){
+    if(!srcStats.scale || !dstStats.scale)return {x:p.x,y:p.y};
+    const u=(p.x-srcStats.cx)/srcStats.scale,v=(p.y-srcStats.cy)/srcStats.scale,w=m[6]*u+m[7]*v+1;
+    if(!Number.isFinite(w) || Math.abs(w)<1e-6)return {x:p.x,y:p.y};
+    return {x:((m[0]*u+m[1]*v+m[2])/w)*dstStats.scale+dstStats.cx,y:((m[3]*u+m[4]*v+m[5])/w)*dstStats.scale+dstStats.cy};
+  }
+  function chooseAnchor(views){
+    const medLen=views.length?median(views.map(v=>v.pellets.length)):0;
+    let bestIdx=0,bestKey=[-1,-Infinity,-1,-Infinity];
+    for(let i=0;i<views.length;i++){
+      const pi=views[i].pellets;
+      let regSum=0;
+      if(pi.length>=6)for(let j=0;j<views.length;j++){
+        if(i!==j && views[j].pellets.length>=6 && fusion.register({colonies:pi},{colonies:views[j].pellets}).accepted)regSum++;
+      }
+      const glare=pi.length?median(pi.map(p=>p.glare||0)):1;
+      const key=[regSum,-Math.abs(pi.length-medLen),pi.length,-glare];
+      if(key.some((v,k)=>v!==bestKey[k] && v>bestKey[k] && key.slice(0,k).every((x,m)=>x===bestKey[m]))){
+        bestIdx=i;bestKey=key;
+      }
+    }
+    return bestIdx;
+  }
+  function fusePeer(views,orderMode='col'){
+    if(!views.length)return {rows:[],registrations:[],anchorIndex:-1};
+    const anchorIdx=chooseAnchor(views),anchor=views[anchorIdx];
+    const empty=()=>views.map(()=>null);
+    const rows=anchor.pellets.map(p=>({...p,viewScores:empty(),viewWarnings:empty(),viewRanks:empty()}));
+    rows.forEach((r,idx)=>{
+      const p=anchor.pellets[idx];
+      r.viewScores[anchorIdx]=p.score;r.viewWarnings[anchorIdx]=p.warnings;r.viewRanks[anchorIdx]=p.rank;
+    });
+    const aStats=anchor.pellets.length>=2?cloudStats(anchor.pellets):{cx:0,cy:0,scale:1};
+    const pitch=pitchOf(anchor.pellets),rescueCap=pitch>0?pitch*.55:0;
+    const registrations=new Array(views.length);
+    registrations[anchorIdx]={accepted:true,anchor:true,count:anchor.pellets.length,total:anchor.pellets.length,rescued:0,added:0,unmatchedRanks:[]};
+    for(let v=0;v<views.length;v++){
+      if(v===anchorIdx)continue;
+      const {pellets}=views[v];
+      const {matches,...info}=fusion.register({colonies:anchor.pellets},{colonies:pellets});
+      if(!info.accepted){
+        registrations[v]={...info,count:0,total:pellets.length,rescued:0,added:0,unmatchedRanks:[]};
+        continue;
+      }
+      const oStats=pellets.length>=2?cloudStats(pellets):{cx:0,cy:0,scale:1};
+      const seenO=new Set(),seenR=new Set();
+      for(const {i,j} of matches){
+        seenO.add(i);seenR.add(j);
+        rows[j].viewWarnings[v]=pellets[i].warnings;
+        rows[j].viewScores[v]=pellets[i].score;
+        rows[j].viewRanks[v]=pellets[i].rank;
+      }
+      let rescued=0,added=0;
+      const mapped=pellets.map(p=>mapForward(p,oStats,info.matrix,aStats));
+      if(rescueCap>0){
+        const cand=[];
+        for(let i=0;i<pellets.length;i++)if(!seenO.has(i)){
+          for(let j=0;j<rows.length;j++)if(rows[j].viewScores[v]==null && !seenR.has(j)){
+            const d=distance(mapped[i],rows[j].x,rows[j].y);
+            if(d<=rescueCap)cand.push({i,j,d});
+          }
+        }
+        cand.sort((a,b)=>a.d-b.d);
+        for(const {i,j} of cand){
+          if(seenO.has(i) || seenR.has(j) || rows[j].viewScores[v]!=null)continue;
+          seenO.add(i);seenR.add(j);rescued++;
+          rows[j].viewWarnings[v]=pellets[i].warnings;
+          rows[j].viewScores[v]=pellets[i].score;
+          rows[j].viewRanks[v]=pellets[i].rank;
+        }
+      }
+      const minJoin=pitch>0?pitch*.4:12;
+      for(let i=0;i<pellets.length;i++)if(!seenO.has(i)){
+        const pt=mapped[i];
+        if(rows.some(r=>distance(pt,r.x,r.y)<=minJoin))continue;
+        seenO.add(i);added++;
+        const entry={...pellets[i],x:pt.x,y:pt.y,fromUnion:true,viewScores:empty(),viewWarnings:empty(),viewRanks:empty()};
+        entry.viewScores[v]=pellets[i].score;entry.viewWarnings[v]=pellets[i].warnings;entry.viewRanks[v]=pellets[i].rank;
+        rows.push(entry);
+      }
+      const unmatchedRanks=pellets.filter((_,i)=>!seenO.has(i)).map(p=>p.rank);
+      registrations[v]={...info,count:matches.length+rescued,total:pellets.length,rescued,added,unmatchedRanks};
+    }
+    const cleanRows=rows.map(({fromUnion,...p})=>({...p,fromUnion,...summarize(p.viewScores)}))
+      .filter(p=>!(views.length>=3 && p.fromUnion && p.views<2))
+      .map(({fromUnion,...p})=>p);
+    const ordered=spatialOrder(cleanRows,orderMode).map(p=>({...p,id:'#'+p.seq}));
+    return {rows:rank(ordered),registrations,anchorIndex:anchorIdx};
+  }
+  function fuse(views,options={}){
+    if(options?.peer)return fusePeer(views,options.orderMode||'col');
     const [first,...others]=views;
     if(!first)return {rows:[],registrations:[]};
     const rows=first.pellets.map(p=>({...p,viewScores:[p.score,...others.map(()=>null)],
@@ -156,12 +309,15 @@
     // EP scores, identifiers, quality and statistics stay independent.
     const registrations=others.map(({pellets},v)=>{
       const {matches,...info}=fusion.register({colonies:first.pellets},{colonies:pellets});
+      const seen=new Set();
       for(const {i,j} of matches){
+        seen.add(i);
         rows[j].viewWarnings[v+1]=pellets[i].warnings;
         rows[j].viewScores[v+1]=pellets[i].score;
         rows[j].viewRanks[v+1]=pellets[i].rank;
       }
-      return {...info,count:matches.length};
+      const unmatchedRanks=info.accepted?pellets.filter((_,i)=>!seen.has(i)).map(p=>p.rank):[];
+      return {...info,count:matches.length,total:pellets.length,unmatchedRanks};
     });
     return {rows:rank(rows.map(p=>({...p,...summarize(p.viewScores)}))),registrations};
   }
@@ -200,13 +356,50 @@
     return {confirm,finish,undo,next,get pending(){return pending.slice();},get rows(){return rank(saved.slice());}};
   }
 
+  function missingViews(row){
+    if(row.readings)return [];
+    return row.viewScores.map((v,i)=>v==null?'图'+(i+1):null).filter(Boolean);
+  }
+  function spatialOrder(rows,mode='col'){
+    if(!rows?.length)return [];
+    if(rows.length===1)return [{...rows[0],seq:1,gridRow:1,gridCol:1}];
+    const nn=rows.map(p=>Math.min(...rows.filter(q=>q!==p).map(q=>distance(p,q.x,q.y)))).filter(Number.isFinite);
+    const pitch=nn.length?median(nn):1;
+    const links=[];
+    for(let i=0;i<rows.length;i++)for(let j=i+1;j<rows.length;j++){
+      const dx=rows[j].x-rows[i].x,dy=rows[j].y-rows[i].y,d=Math.hypot(dx,dy);
+      if(d>0 && d<=pitch*1.55 && Math.abs(dx)>Math.abs(dy))links.push(dx>0?[dx,dy]:[-dx,-dy]);
+    }
+    const theta=links.length>=3?Math.atan2(median(links.map(l=>l[1])),median(links.map(l=>l[0]))):0;
+    const cs=Math.cos(theta),sn=Math.sin(theta);
+    const pts=rows.map(r=>({row:r,u:r.x*cs+r.y*sn,v:-r.x*sn+r.y*cs})).sort((a,b)=>a.v-b.v);
+    const gridRows=[];
+    for(const item of pts){
+      const cur=gridRows[gridRows.length-1];
+      if(!cur || item.v-cur[cur.length-1].v>pitch*.45)gridRows.push([item]);
+      else cur.push(item);
+    }
+    const tagged=[];
+    gridRows.forEach((line,r)=>{
+      line.sort((a,b)=>a.u-b.u);
+      line.forEach((item,c)=>tagged.push({...item.row,gridRow:r+1,gridCol:c+1}));
+    });
+    tagged.sort((a,b)=>mode==='row'?(a.gridRow-b.gridRow || a.gridCol-b.gridCol):(a.gridCol-b.gridCol || a.gridRow-b.gridRow));
+    return tagged.map((item,i)=>({...item,seq:i+1}));
+  }
+  function chartStats(rows){
+    const scores=(rows||[]).map(r=>r.score).filter(Number.isFinite);
+    if(!scores.length)return {n:0,median:null,mean:null,min:null,max:null};
+    const mean=scores.reduce((s,v)=>s+v,0)/scores.length;
+    return {n:scores.length,median:median(scores),mean,min:Math.min(...scores),max:Math.max(...scores)};
+  }
   function csv(rows){
     const count=rows.reduce((max,r)=>Math.max(max,r.views,r.viewScores.length),0);
-    const header=['排名','管号','红度中位数','极差','有效次数','目标次数或总图数','X','Y'];
+    const header=['排名','管号','红度中位数','极差','有效次数','目标次数或总图数','缺失图','X','Y'];
     for(let i=1;i<=count;i++)header.push('第'+i+'次红度','第'+i+'次图内排名','第'+i+'次提示');
     const lines=rows.map(r=>{
       const id=/^[=+@-]/.test(r.id)?"'"+r.id:r.id;
-      const line=[r.rank,id,r.score,r.spread,r.views,r.target??r.viewScores.length,r.x,r.y];
+      const line=[r.rank,id,r.score,r.spread,r.views,r.target??r.viewScores.length,missingViews(r).join('、'),r.x,r.y];
       for(let i=0;i<count;i++)line.push(r.viewScores[i],r.viewRanks?.[i],(r.readings?.[i]?.warnings||r.viewWarnings?.[i])?.join('、'));
       return line;
     });
@@ -229,7 +422,7 @@
     }
     return session.zip(entries);
   }
-  const api={detect,calibrate,measure,fuse,queue,csv,bundle};
+  const api={detect,calibrate,measure,fuse,queue,csv,bundle,syncPatches,missingViews,spatialOrder,chartStats};
   if(node)module.exports=api;
   else globalThis.EPTubes=api;
 })();

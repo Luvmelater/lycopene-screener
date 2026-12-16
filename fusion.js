@@ -64,8 +64,8 @@
     }
     const peaks=[];
     for(const vote of votes.sort((a,b)=>b.best-a.best)){
-      if(peaks.every(p=>Math.cos((p.deg-vote.deg)*rad)<.99))peaks.push(vote);
-      if(peaks.length===3)break;
+      if(peaks.every(p=>Math.cos((p.deg-vote.deg)*rad)<.99 || Math.hypot(p.m[2]-vote.m[2],p.m[5]-vote.m[5])>=.035))peaks.push(vote);
+      if(peaks.length===5)break;
     }
     return peaks;
   }
@@ -147,7 +147,9 @@
       const angle=(Math.atan2(m[3]-m[1],m[0]+m[4])/rad+360)%360;
       candidates.push({matches,angle,scale,matrix:m});
     }
-    const [best,second]=candidates.sort((a,b)=>b.matches.length-a.matches.length);
+    candidates.sort((a,b)=>b.matches.length-a.matches.length);
+    const best=candidates[0];
+    const second=best && candidates.find(c=>Math.cos((c.angle-best.angle)*rad)<.985);
     if(!best || best.matches.length<Math.max(6,n*.36))return fail('匹配不足');
     if(second && second.matches.length>=best.matches.length*.9)return fail('旋转方向不明确');
     return {...best,accepted:true};
