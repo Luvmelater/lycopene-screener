@@ -223,6 +223,14 @@
         const ratio=Math.sqrt(hits[i].a*hits[i].b)/typical;
         if(ratio<.56 || ratio>1.9)hits.splice(i,1);
       }
+      const pitch=pitchOf(hits);
+      if(pitch>0){
+        for(let i=hits.length-1;i>=0;i--){
+          const p=hits[i],nn=Math.min(...hits.filter(q=>q!==p).map(q=>distance(p,q.x,q.y)));
+          const clipped=p.x-p.a<=3 || p.y-p.a<=3 || p.x+p.a>=w-4 || p.y+p.a>=h-4;
+          if(clipped && nn>pitch*1.9 && hits.length>6)hits.splice(i,1);
+        }
+      }
     }
     const pellets=single?hits.slice(0,1):hits;
     pellets.forEach((p,i)=>p.id=label(i+1));
@@ -420,20 +428,134 @@
     const mean=scores.reduce((s,v)=>s+v,0)/scores.length;
     return {n:scores.length,median:median(scores),mean,min:Math.min(...scores),max:Math.max(...scores)};
   }
+  function csvLine(cells){
+    const escape=v=>'"'+String(v??'').replace(/"/g,'""')+'"';
+    return cells.map(escape).join(',');
+  }
+  function safeCellId(id){return /^[=+@-]/.test(String(id))?"'"+id:id;}
   function csv(rows){
     const count=rows.reduce((max,r)=>Math.max(max,r.views,r.viewScores.length),0);
     const header=['排名','管号','红度中位数','极差','有效次数','目标次数或总图数','缺失图','X','Y'];
     for(let i=1;i<=count;i++)header.push('第'+i+'次红度','第'+i+'次图内排名','第'+i+'次提示');
     const lines=rows.map(r=>{
-      const id=/^[=+@-]/.test(r.id)?"'"+r.id:r.id;
-      const line=[r.rank,id,r.score,r.spread,r.views,r.target??r.viewScores.length,missingViews(r).join('、'),r.x,r.y];
+      const line=[r.rank,safeCellId(r.id),r.score,r.spread,r.views,r.target??r.viewScores.length,missingViews(r).join('、'),r.x,r.y];
       for(let i=0;i<count;i++)line.push(r.viewScores[i],r.viewRanks?.[i],(r.readings?.[i]?.warnings||r.viewWarnings?.[i])?.join('、'));
       return line;
     });
-    const escape=v=>'"'+String(v??'').replace(/"/g,'""')+'"';
-    return '\uFEFF'+[header,...lines].map(line=>line.map(escape).join(',')).join('\r\n');
+    return '\uFEFF'+[header,...lines].map(csvLine).join('\r\n');
   }
-  function bundle({rows,views,registrations,version}){
+  // Exact two-sided Student's t-test via regularized incomplete beta function.
+  function lgamma(z){
+    const c=[76.18009172947146,-86.50532032941677,24.01409824083091,
+      -1.231739572450155,.001208650973866179,-5.395239384953e-6];
+    let y=z,tmp=z+5.5-(z+.5)*Math.log(z+5.5),ser=1.000000000190015;
+    for(let j=0;j<6;j++)ser+=c[j]/++y;
+    return -tmp+Math.log(2.5066282746310005*ser/z);
+  }
+  function betacf(a,b,x){
+    const qab=a+b,qap=a+1,qam=a-1,fpMin=1e-30;
+    let c=1,d=1-qab*x/qap;
+    if(Math.abs(d)<fpMin)d=fpMin;
+    d=1/d;
+    let h=d;
+    for(let m=1;m<=200;m++){
+      const m2=2*m;
+      let aa=m*(b-m)*x/((qam+m2)*(a+m2));
+      d=1+aa*d;if(Math.abs(d)<fpMin)d=fpMin;
+      c=1+aa/c;if(Math.abs(c)<fpMin)c=fpMin;
+      d=1/d;h*=d*c;
+      aa=-(a+m)*(qab+m)*x/((a+m2)*(qap+m2));
+      d=1+aa*d;if(Math.abs(d)<fpMin)d=fpMin;
+      c=1+aa/c;if(Math.abs(c)<fpMin)c=fpMin;
+      d=1/d;
+      const del=d*c;
+      h*=del;
+      if(Math.abs(del-1)<3e-12)break;
+    }
+    return h;
+  }
+  function tTwoSidedP(t,df){
+    if(!Number.isFinite(t))return 0;
+    if(!(df>0))return null;
+    const x=df/(df+t*t),a=df/2,b=.5;
+    if(x<=0)return 0;
+    if(x>=1)return 1;
+    const bt=Math.exp(lgamma(a+b)-lgamma(a)-lgamma(b)+a*Math.log(x)+b*Math.log(1-x));
+    return x<(a+1)/(a+b+2)?bt*betacf(a,b,x)/a:1-bt*betacf(b,a,1-x)/b;
+  }
+  function sampleStats(values){
+    const n=values.length;
+    if(!n)return {n:0,mean:null,median:null,sd:null,sem:null};
+    const mean=values.reduce((s,v)=>s+v,0)/n;
+    const sd=n>=2?Math.sqrt(values.reduce((s,v)=>s+(v-mean)**2,0)/(n-1)):0;
+    return {n,mean,median:median(values),sd,sem:n>=2?sd/Math.sqrt(n):0};
+  }
+  function compareScores(aScores,bScores,method){
+    if(method==='paired'){
+      const diffs=[];
+      for(let i=0;i<Math.min(aScores.length,bScores.length);i++)
+        if(Number.isFinite(aScores[i]) && Number.isFinite(bScores[i]))diffs.push(aScores[i]-bScores[i]);
+      if(diffs.length<2)return null;
+      const st=sampleStats(diffs),t=st.sem===0?(st.mean===0?0:Math.sign(st.mean)*Infinity):st.mean/st.sem;
+      return {t,df:diffs.length-1,p:st.sem===0?(st.mean===0?1:0):tTwoSidedP(t,diffs.length-1),pairs:diffs.length};
+    }
+    const va=aScores.filter(Number.isFinite),vb=bScores.filter(Number.isFinite);
+    if(va.length<2 || vb.length<2)return null;
+    const sa=sampleStats(va),sb=sampleStats(vb),vaV=sa.sd*sa.sd/sa.n,vbV=sb.sd*sb.sd/sb.n,se2=vaV+vbV;
+    if(se2===0)return {t:sa.mean===sb.mean?0:Math.sign(sa.mean-sb.mean)*Infinity,df:va.length+vb.length-2,p:sa.mean===sb.mean?1:0};
+    const t=(sa.mean-sb.mean)/Math.sqrt(se2);
+    const df=(se2*se2)/((vaV*vaV)/(va.length-1)+(vbV*vbV)/(vb.length-1));
+    return {t,df,p:tTwoSidedP(t,df)};
+  }
+  const starsOf=p=>p==null?'—':p<.0001?'****':p<.001?'***':p<.01?'**':p<.05?'*':'ns';
+  function summarizeReplicates(replicates,options={}){
+    const reps=replicates||[],method=options.method==='paired'?'paired':'welch',labelsMap=options.labels||{};
+    const seqSet=new Set();
+    for(const rep of reps)for(const item of rep.items||[])seqSet.add(item.seq);
+    const seqs=Array.from(seqSet).sort((a,b)=>a-b);
+    const rows=seqs.map(seq=>{
+      let gridRow=null,gridCol=null;
+      const scores=reps.map(rep=>{
+        const hit=(rep.items||[]).find(item=>item.seq===seq);
+        if(hit && gridRow==null){gridRow=hit.gridRow;gridCol=hit.gridCol;}
+        return Number.isFinite(hit?.score)?hit.score:null;
+      });
+      const valid=scores.filter(Number.isFinite),st=sampleStats(valid);
+      const custom=typeof labelsMap[seq]==='string'?labelsMap[seq].trim():'';
+      return {seq,id:'#'+seq,name:custom||'#'+seq,gridRow,gridCol,scores,valid,
+        n:st.n,mean:st.mean,median:st.median,sd:st.sd,sem:st.sem,
+        isControl:false,diff:null,t:null,df:null,p:null,q:null,stars:'—'};
+    });
+    const ctrlSeq=options.controlSeq!=null?Number(options.controlSeq):null;
+    const ctrl=rows.find(r=>r.seq===ctrlSeq)||null;
+    if(ctrl){
+      for(const row of rows){
+        if(row===ctrl){row.isControl=true;row.diff=0;row.stars='对照';continue;}
+        if(Number.isFinite(row.mean) && Number.isFinite(ctrl.mean))row.diff=row.mean-ctrl.mean;
+        const res=compareScores(row.scores,ctrl.scores,method);
+        if(res){row.t=res.t;row.df=res.df;row.p=res.p;row.stars=starsOf(res.p);}
+      }
+      const tested=rows.filter(r=>!r.isControl && Number.isFinite(r.p)).sort((a,b)=>a.p-b.p);
+      let prev=1;
+      for(let i=tested.length-1;i>=0;i--){
+        prev=Math.min(prev,tested[i].p*tested.length/(i+1));
+        tested[i].q=Math.min(1,prev);
+      }
+    }
+    const maxTop=rows.reduce((m,r)=>Math.max(m,Number.isFinite(r.mean)?r.mean+(r.sd||0):0,...r.valid),0);
+    return {replicates:reps,rows,controlSeq:ctrl?ctrl.seq:null,method,maxTop};
+  }
+  function replicateCsv(summary){
+    const reps=summary?.replicates||[],rows=summary?.rows||[],method=summary?.method==='paired'?'配对t检验':'Welch t检验';
+    const header=['顺位','名称','行','列','均值','中位数','标准差SD','标准误SEM','重复次数','检验方法','对照顺位','均值差','t值','自由度','p值','q值(BH)','显著性'];
+    for(const rep of reps)header.push(rep.name);
+    const lines=rows.map(r=>[
+      r.seq,safeCellId(r.name),r.gridRow,r.gridCol,r.mean,r.median,r.sd,r.sem,r.n,
+      summary.controlSeq!=null?method:'',summary.controlSeq,r.diff,r.t,r.df,r.p,r.q,r.stars,...r.scores
+    ]);
+    return '\uFEFF'+[header,...lines].map(csvLine).join('\r\n');
+  }
+  function bundle({rows,views,registrations,replicates,version}){
     const entries=[];
     function record({raw,...item}){
       const file='ep-'+String(entries.length+1).padStart(4,'0')+'.png';
@@ -442,6 +564,7 @@
     }
     const report={app:'LycoScope',assetVersion:version,mode:views?'batch':'single',
       exportedAt:new Date().toISOString(),registrations,frames:views?.map(record),
+      replicates:replicates?.length?replicates:undefined,
       tubes:rows.map(({readings,...r})=>({...r,readings:readings?.map(record)}))};
     for(const [name,text] of [['report.csv',csv(rows)],['diagnostics.json',JSON.stringify(report)]]){
       const bytes=new TextEncoder().encode(text);
@@ -449,7 +572,7 @@
     }
     return session.zip(entries);
   }
-  const api={detect,calibrate,measure,fuse,queue,csv,bundle,syncPatches,missingViews,spatialOrder,chartStats};
+  const api={detect,calibrate,measure,fuse,queue,csv,bundle,syncPatches,missingViews,spatialOrder,chartStats,summarizeReplicates,replicateCsv};
   if(node)module.exports=api;
   else globalThis.EPTubes=api;
 })();

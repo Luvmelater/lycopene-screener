@@ -90,17 +90,20 @@
   }
 
   // Weighted least squares with pivoting. Start with a similarity transform,
-  // introducing perspective only when sufficiently constrained by inliers.
-  function fit(raw,ref,matches,limit,projective){
-    const size=projective?8:4,M=Array.from({length:size},()=>new Float64Array(size+1));
+  // progressing through affine to full perspective as more inliers lock in.
+  function fit(raw,ref,matches,limit,model){
+    const size=model==='proj'?8:model==='aff'?6:4,M=Array.from({length:size},()=>new Float64Array(size+1));
     function add(row,w){
       for(let i=0;i<size;i++)for(let j=0;j<=size;j++)M[i][j]+=w*row[i]*row[j];
     }
     for(const {i,j,error} of matches){
       const {x,y}=raw[i],{x:u,y:v}=ref[j],w=1-.75*(error/limit)**2;
-      if(projective){
+      if(model==='proj'){
         add([x,y,1,0,0,0,-u*x,-u*y,u],w);
         add([0,0,0,x,y,1,-v*x,-v*y,v],w);
+      }else if(model==='aff'){
+        add([x,y,1,0,0,0,u],w);
+        add([0,0,0,x,y,1,v],w);
       }else{
         add([x,-y,1,0,u],w);
         add([y,x,0,1,v],w);
@@ -119,7 +122,8 @@
       }
     }
     const params=M.map(row=>row[size]);
-    if(projective)return params;
+    if(model==='proj')return params;
+    if(model==='aff')return [...params,0,0];
     const [a,b,c,d]=params;
     return [a,-b,c,b,a,d,0,0];
   }
@@ -134,15 +138,17 @@
     const candidates=[];
     for(const seed of seeds(raw,ref)){
       let m=seed.m;
-      for(const cap of [.042,.036,.033,.03,.026,.021,.017,.013,.01,.008]){
+      for(const cap of [.075,.062,.052,.045,.038,.033,.028,.022,.017,.013,.01,.008]){
         const pairs=mutual(raw.map(p=>mapPoint(p,m)),ref,cap);
         if(pairs.length<5)break;
-        const next=fit(raw,ref,pairs,cap,pairs.length>=30 && cap<=.036);
+        const model=pairs.length>=12 && cap<=.045?'proj':pairs.length>=8 && cap<=.062?'aff':'sim';
+        const next=fit(raw,ref,pairs,cap,model);
         if(!next)break;
         m=next;
       }
-      const scale=Math.sqrt(m[0]*m[4]-m[1]*m[3]);
-      if(!(scale>.75 && scale<1.3) || Math.hypot(m[6],m[7])>.32)continue;
+      const det=m[0]*m[4]-m[1]*m[3],normSq=m[0]*m[0]+m[1]*m[1]+m[3]*m[3]+m[4]*m[4];
+      const scale=det>0?Math.sqrt(det):NaN;
+      if(!(scale>.75 && scale<1.3) || normSq/det>=2.6 || Math.hypot(m[6],m[7])>.32)continue;
       const matches=mutual(raw.map(p=>mapPoint(p,m)),ref,.009);
       const angle=(Math.atan2(m[3]-m[1],m[0]+m[4])/rad+360)%360;
       candidates.push({matches,angle,scale,matrix:m});
@@ -151,7 +157,7 @@
     const best=candidates[0];
     const second=best && candidates.find(c=>Math.cos((c.angle-best.angle)*rad)<.985);
     if(!best || best.matches.length<Math.max(6,n*.36))return fail('匹配不足');
-    if(second && second.matches.length>=best.matches.length*.9)return fail('旋转方向不明确');
+    if(second && second.matches.length>=best.matches.length*.94)return fail('旋转方向不明确');
     return {...best,accepted:true};
   }
 

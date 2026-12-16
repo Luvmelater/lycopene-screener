@@ -1,16 +1,16 @@
 <!doctype html>
 <html lang="zh-CN">
 <head>
-<meta id="assetVersion" content="7ae0bfa97910">
+<meta id="assetVersion" content="a8018ceed553">
 <meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
 <meta name="theme-color" content="#eff3f3"><title>LycoScope · 菌落筛选工作台</title>
 <link rel="manifest" href="./manifest.webmanifest">
 <link rel="icon" type="image/png" href="./icon-192.png">
 <link rel="apple-touch-icon" href="./icon-192.png">
-<link rel="stylesheet" href="./style.css?v=7ae0bfa97910">
-<script src="./detector.js?v=7ae0bfa97910" defer></script><script src="./fusion.js?v=7ae0bfa97910" defer></script><script src="./demo.js?v=7ae0bfa97910" defer></script><script src="./results.js?v=7ae0bfa97910" defer></script><script src="./distribution.js?v=7ae0bfa97910" defer></script><script src="./viewer.js?v=7ae0bfa97910" defer></script><script src="./capture.js?v=7ae0bfa97910" defer></script><script src="./session.js?v=7ae0bfa97910" defer></script><script src="./app.js?v=7ae0bfa97910" defer></script>
-<link rel="stylesheet" href="./ep.css?v=7ae0bfa97910">
-<script src="./ep.js?v=7ae0bfa97910" defer></script><script src="./ep-ui.js?v=7ae0bfa97910" defer></script>
+<link rel="stylesheet" href="./style.css?v=a8018ceed553">
+<script src="./detector.js?v=a8018ceed553" defer></script><script src="./fusion.js?v=a8018ceed553" defer></script><script src="./demo.js?v=a8018ceed553" defer></script><script src="./results.js?v=a8018ceed553" defer></script><script src="./distribution.js?v=a8018ceed553" defer></script><script src="./viewer.js?v=a8018ceed553" defer></script><script src="./capture.js?v=a8018ceed553" defer></script><script src="./session.js?v=a8018ceed553" defer></script><script src="./app.js?v=a8018ceed553" defer></script>
+<link rel="stylesheet" href="./ep.css?v=a8018ceed553">
+<script src="./ep.js?v=a8018ceed553" defer></script><script src="./ep-ui.js?v=a8018ceed553" defer></script>
 </head>
 <body>
 <header class="topbar"><div class="navwrap">
@@ -201,6 +201,7 @@
         <div class="epLine epHead"><span>排名</span><span>管号</span><span>中位数</span><span>极差</span><span>次数</span></div>
         <div id="epRows"></div>
         <div class="exportbar">
+          <button id="epSaveRep" class="btn primary" hidden><i data-icon="check"></i><span id="epSaveRepLabel">保存为第 1 次重复</span></button>
           <button id="epCsv" class="btn"><i data-icon="file"></i>导出 CSV</button>
           <button id="epClear" class="textbtn">新建批次</button>
         </div>
@@ -227,6 +228,34 @@
       </figcaption>
       <div id="epChartPlot"></div>
       <div id="epChartKey"></div>
+    </figure>
+    <figure id="epRepBox" class="panel" hidden aria-label="多次重复散点柱状图与统计检验">
+      <figcaption class="epChartHead">
+        <div><strong id="epRepTitle">多次重复散点柱状图</strong><span id="epRepSub"></span></div>
+        <div class="epChartTools">
+          <label class="epInlineLabel">对照 <select id="epRepControl" aria-label="选择统计检验对照样本"></select></label>
+          <select id="epRepMethod" aria-label="统计检验方法">
+            <option value="welch" selected>Welch t 检验</option>
+            <option value="paired">配对 t 检验</option>
+          </select>
+          <select id="epRepErr" aria-label="误差棒类型">
+            <option value="sd" selected>均值 ± SD</option>
+            <option value="sem">均值 ± SEM</option>
+          </select>
+          <button id="epRepCsv" class="btn"><i data-icon="file"></i>导出重复 CSV</button>
+          <button id="epRepClear" class="textbtn">清空重复</button>
+        </div>
+      </figcaption>
+      <div id="epRepChips"></div>
+      <div id="epRepPlot"></div>
+      <div id="epRepKeyBar">
+        <div id="epRepKey"></div>
+        <span class="epRepNameForm"><input id="epRepNameInput" maxlength="20" placeholder="重命名选中样本" aria-label="重命名选中样本"><button id="epRepNameApply" class="textbtn" type="button">改名</button></span>
+      </div>
+      <div id="epRepTableWrap">
+        <div class="epRepLine epRepHead"><span>样本</span><span>均值 ± 误差</span><span>与对照差</span><span>p 值 (q)</span><span>显著性</span><span>操作</span></div>
+        <div id="epRepTable"></div>
+      </div>
     </figure>
     <footer><i data-icon="info"></i>红度用于同批相对比较。请保持参考色、光照和曝光一致，产量需另行测定。</footer>
   </section>
