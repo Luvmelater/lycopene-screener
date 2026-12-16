@@ -233,7 +233,7 @@
     }
     return bestIdx;
   }
-  function fusePeer(views,orderMode='col'){
+  function fusePeer(views,orderMode='row'){
     if(!views.length)return {rows:[],registrations:[],anchorIndex:-1};
     const anchorIdx=chooseAnchor(views),anchor=views[anchorIdx];
     const empty=()=>views.map(()=>null);
@@ -300,7 +300,7 @@
     return {rows:rank(ordered),registrations,anchorIndex:anchorIdx};
   }
   function fuse(views,options={}){
-    if(options?.peer)return fusePeer(views,options.orderMode||'col');
+    if(options?.peer)return fusePeer(views,options.orderMode||'row');
     const [first,...others]=views;
     if(!first)return {rows:[],registrations:[]};
     const rows=first.pellets.map(p=>({...p,viewScores:[p.score,...others.map(()=>null)],
@@ -360,7 +360,7 @@
     if(row.readings)return [];
     return row.viewScores.map((v,i)=>v==null?'图'+(i+1):null).filter(Boolean);
   }
-  function spatialOrder(rows,mode='col'){
+  function spatialOrder(rows,mode='row'){
     if(!rows?.length)return [];
     if(rows.length===1)return [{...rows[0],seq:1,gridRow:1,gridCol:1}];
     const nn=rows.map(p=>Math.min(...rows.filter(q=>q!==p).map(q=>distance(p,q.x,q.y)))).filter(Number.isFinite);

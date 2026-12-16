@@ -140,7 +140,7 @@
 
   function ranking(){
     const list=rows(),state=active(),total=many?batch.views.length:0;
-    const ordered=many && list.length?ep.spatialOrder(list,$('epOrderMode').value||'col'):[];
+    const ordered=many && list.length?ep.spatialOrder(list,$('epOrderMode').value||'row'):[];
     const missingList=total>1?list.filter(p=>p.views<total):[];
     if(!missingList.length)batch.missingOnly=false;
     const shown=(many && batch.missingOnly)?missingList:list;
@@ -167,7 +167,7 @@
     else{
       line(detail,'strong',chosen.id+' · 第 '+chosen.rank+' 名 · 中位数 '+score(chosen.score));
       const gridPos=ordered.find(o=>o.id===chosen.id);
-      if(gridPos)line(detail,'p','摆放顺位：第 '+gridPos.seq+' 管（第 '+gridPos.gridCol+' 列第 '+gridPos.gridRow+' 行）');
+      if(gridPos)line(detail,'p','摆放顺位：第 '+gridPos.seq+' 管（第 '+gridPos.gridRow+' 行第 '+gridPos.gridCol+' 列）');
       if(many && total>1 && chosen.views<total){
         const missed=chosen.viewScores.map((v,i)=>v==null?'图 '+(i+1)+(batch.registrations[i]?.accepted?'（未匹配）':'（整图跳过）'):null).filter(Boolean);
         line(detail,'p','缺失 '+(total-chosen.views)+' 张：'+missed.join('、')).className='epWarn';
@@ -221,7 +221,7 @@
     const grid=[0,yMax/2,yMax].map(v=>`<line class="epChartGrid" x1="${left}" x2="${left+pw}" y1="${yOf(v)}" y2="${yOf(v)}"/><text class="epChartLabel" x="${left-4}" y="${Number(yOf(v))+4}" text-anchor="end">${v.toFixed(0)}</text>`).join('');
     const bars=ordered.map((p,i)=>{
       const x=(left+(i+.5)*slot-barW/2).toFixed(1),y=yOf(p.score),h=Math.max(1,top+ph-Number(y)).toFixed(1);
-      return `<rect class="epBar" data-id="${p.id}" data-top="${p.rank<=3}" data-selected="${p.id===chosenId}" x="${x}" y="${y}" width="${barW.toFixed(1)}" height="${h}"><title>顺位 ${p.seq}（第${p.gridCol}列第${p.gridRow}行）· 红度 ${score(p.score)} · 总排名 #${p.rank}</title></rect>`;
+      return `<rect class="epBar" data-id="${p.id}" data-top="${p.rank<=3}" data-selected="${p.id===chosenId}" x="${x}" y="${y}" width="${barW.toFixed(1)}" height="${h}"><title>顺位 ${p.seq}（第${p.gridRow}行第${p.gridCol}列）· 红度 ${score(p.score)} · 总排名 #${p.rank}</title></rect>`;
     }).join('');
     const xTicks=ordered.map((p,i)=>{
       const x=(left+(i+.5)*slot).toFixed(1);
@@ -235,7 +235,7 @@
     const meanLine=lineMode==='median'?'':`<line class="epChartMean" x1="${left}" x2="${left+pw}" y1="${ymean.toFixed(1)}" y2="${ymean.toFixed(1)}"/><text class="epChartMeanText" x="${left+pw+4}" y="${ymeanText.toFixed(1)}">均值 ${score(st.mean)}</text>`;
     $('epChartPlot').innerHTML=`<svg viewBox="0 0 ${vw} ${vh}" width="${vw}" height="${vh}" role="img" aria-label="按摆放顺位绘制的红度柱状图，中位数 ${score(st.median)}，平均数 ${score(st.mean)}">${grid}${bars}<line class="epChartAxis" x1="${left}" x2="${left+pw}" y1="${top+ph}" y2="${top+ph}"/>${medLine}${meanLine}${xTicks}</svg>`;
     const cur=ordered.find(o=>o.id===chosenId);
-    $('epChartKey').innerHTML=(cur?`<span class="epKeyItem">当前选中<b>顺位 #${cur.seq}（${cur.gridCol}列${cur.gridRow}行）· 红度 ${score(cur.score)}</b></span>`:'')+
+    $('epChartKey').innerHTML=(cur?`<span class="epKeyItem">当前选中<b>顺位 #${cur.seq}（${cur.gridRow}行${cur.gridCol}列）· 红度 ${score(cur.score)}</b></span>`:'')+
       `<span><span class="epKeyItem">中位数<b>${score(st.median)}</b></span>　<span class="epKeyItem">平均数<b>${score(st.mean)}</b></span>　<span class="epKeyItem">最高<b>${score(st.max)}</b></span>　<span class="epKeyItem">最低<b>${score(st.min)}</b></span></span>`;
   }
   function render(){
@@ -334,7 +334,7 @@
   };
 
   function commitBatch(views,index,frame,points=batch.points){
-    batch={...batch,views,index,points,frame,...ep.fuse(views,{peer:true,orderMode:$('epOrderMode').value||'col'})};
+    batch={...batch,views,index,points,frame,...ep.fuse(views,{peer:true,orderMode:$('epOrderMode').value||'row'})};
     const warns=views.map((v,i)=>v.calWarning?'图'+(i+1)+'（'+v.calWarning+'）':null).filter(Boolean);
     if(views.length && !batch.rows.length)notice('未检出沉淀，请检查光照或参考色校准区域。');
     else if(warns.length)notice(warns.join('；'));
