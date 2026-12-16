@@ -9,7 +9,12 @@
   const press=(id,value)=>$(id).setAttribute('aria-pressed',value);
   const notice=text=>{set('epStatus',text);$('epStatus').hidden=!text;};
   const singleState=()=>({points:{},frame:null,result:null,selected:null,queue:ep.queue()});
-  const batchState=()=>({points:{},frame:null,selected:null,views:[],index:0,overlay:true,missingOnly:false,badgeSeq:false,...ep.fuse([],{peer:true})});
+  const batchState=()=>({points:{},frame:null,selected:null,views:[],index:0,overlay:true,missingOnly:false,badgeSeq:false,pruneMode:false,...ep.fuse([],{peer:true})});
+  const applyPruned=(pellets,pruned)=>{
+    if(!pruned?.length)return pellets;
+    const kept=pellets.filter(p=>!pruned.some(q=>Math.hypot(p.x-q.x,p.y-q.y)<=q.r));
+    return kept.map((p,i)=>({...p,rank:i+1}));
+  };
   const repStoreKey='lycoscope.ep.replicates.v1';
   const esc=s=>String(s??'').replace(/[&<>"]/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}[c]));
   const loadRepStorage=()=>{
@@ -35,7 +40,7 @@
   function controls(){
     const pending=single.queue.pending.length,pts=activePoints(),cal=current()?.calibration?.patches;
     for(const id of ['epSingle','epBatch','epOpen','epShoot','epCamera','epClear','epUndo','epFinish',
-      'epView','epRemove','epWhite','epBlack','epRed','epReset','epShare','epCsv','epMissingOnly','epRefSingle','epBadgeMode','epOrderMode','epLineMode',
+      'epView','epRemove','epAutoRef','epWhite','epBlack','epRed','epReset','epShare','epCsv','epMissingOnly','epRefSingle','epBadgeMode','epPruneMode','epRestorePruned','epOrderMode','epLineMode',
       'epSaveRep','epRepControl','epRepMethod','epRepErr','epRepCsv','epRepClear'])$(id).disabled=busy;
     $('epSaveRep').hidden=!many || !batch.rows.length;
     set('epSaveRepLabel','保存为第 '+rep.nextNum+' 次重复');
@@ -45,14 +50,16 @@
     $('epFinish').disabled=busy || !pending;
     $('epUndo').disabled=busy || !(pending || single.queue.rows.length);
     $('epShare').disabled=$('epCsv').disabled=busy || !rows().length;
-    $('epWhite').disabled=$('epBlack').disabled=$('epRed').disabled=busy || !active().frame;
+    $('epAutoRef').disabled=$('epWhite').disabled=$('epBlack').disabled=$('epRed').disabled=busy || !active().frame;
     $('epClear').disabled=busy || !(active().frame || rows().length || (!many && pending) || Object.keys(pts).length);
     $('epViews').hidden=!many || !batch.views.length;
+    $('epRestorePruned').hidden=!many || !(current()?.pruned?.length>0);
     $('epRefScope').hidden=!many || batch.views.length<2;
     $('epSettings').hidden=$('epLive').hidden=$('epCamera').hidden=many;
     $('epBatchInfo').hidden=!many;
     $('epFile').multiple=many;
-    press('epSingle',!many);press('epBatch',many);press('epOverlay',batch.overlay);press('epBadgeMode',batch.badgeSeq);
+    press('epSingle',!many);press('epBatch',many);press('epOverlay',batch.overlay);press('epBadgeMode',batch.badgeSeq);press('epPruneMode',!!batch.pruneMode);
+    $('epCanvas').dataset.prune=many && !!batch.pruneMode?'true':'false';
     set('epBadgeMode',batch.badgeSeq?'标：顺位':'标：排名');
     set('epCameraLabel',starting?'取消开启':stream?'关闭相机':'开启相机');
     set('epOpenLabel',many && batch.views.length?'添加角度':'选择图片');
@@ -381,6 +388,26 @@
   $('epRefSingle').onchange=controls;
   $('epMissingOnly').onclick=()=>{batch.missingOnly=!batch.missingOnly;ranking();};
   $('epBadgeMode').onclick=()=>{batch.badgeSeq=!batch.badgeSeq;controls();draw();ranking();};
+  $('epPruneMode').onclick=()=>{
+    batch.pruneMode=!batch.pruneMode;
+    if(batch.pruneMode){
+      reference='';
+      if(!batch.overlay)batch.overlay=true;
+      notice('删点模式：点击图上多余圆圈或编号即可删除并自动重新配准（再点「删误检点」结束）。');
+    }else notice('');
+    controls();draw();
+  };
+  $('epRestorePruned').onclick=()=>run(async()=>{
+    const idx=batch.index,v=batch.views[idx];
+    if(!v?.pruned?.length)return;
+    const frame=batch.frame||await session.decode(v.raw);
+    const pts=v.points||{};
+    const raw=ep.detect(frame,{});
+    const det=Object.keys(pts).length?ep.detect(frame,pts):raw;
+    const views=batch.views.map((u,i)=>i===idx?{...det,basePellets:raw.pellets,points:pts,raw:u.raw}:u);
+    notice('已恢复当前照片全部自动检出点。');
+    commitBatch(views,idx,frame);
+  });
   $('epOrderMode').onchange=()=>{
     if(many && batch.views.length){batch.selected=null;commitBatch(batch.views,batch.index,batch.frame);}
     else ranking();
@@ -537,9 +564,11 @@
     return run(async()=>{
       if(many){
         const srcIdx=batch.index,srcView=batch.views[srcIdx],hasPts=Object.keys(points).length>0;
-        const srcBase=srcView.basePellets||(Object.keys(srcView.points||{}).length?ep.detect(batch.frame,{}).pellets:srcView.pellets);
+        const rawDet=ep.detect(batch.frame,{});
+        const srcBase=srcView.pruned?.length?applyPruned(rawDet.pellets,srcView.pruned):(srcView.basePellets||rawDet.pellets);
         const srcDet=ep.detect(batch.frame,points);
-        const updatedSrc={...srcDet,basePellets:srcBase,points,raw:srcView.raw};
+        srcDet.pellets=applyPruned(srcDet.pellets,srcView.pruned);
+        const updatedSrc={...srcDet,basePellets:srcBase,points,pruned:srcView.pruned,raw:srcView.raw};
         if($('epRefSingle').checked && hasPts){
           const views=batch.views.map((v,i)=>i===srcIdx?updatedSrc:v);
           commitBatch(views,srcIdx,batch.frame,views[0]?.points||points);
@@ -551,25 +580,27 @@
         for(const i of order){
           const v=batch.views[i],frame=await session.decode(v.raw);
           const baseDet=v.basePellets?{...ep.detect(frame,{}),pellets:v.basePellets}:Object.keys(v.points||{}).length?ep.detect(frame,{}):v;
-          const basePellets=baseDet.pellets;
+          const basePellets=applyPruned(baseDet.pellets,v.pruned);
           if(!hasPts){
-            views[i]={...(Object.keys(v.points||{}).length?ep.detect(frame,{}):v),basePellets,points:{},raw:v.raw};
+            const plain=Object.keys(v.points||{}).length?ep.detect(frame,{}):v;
+            views[i]={...plain,pellets:applyPruned(plain.pellets,v.pruned),basePellets,points:{},pruned:v.pruned,raw:v.raw};
             continue;
           }
           const pts=ep.syncPatches(batch.frame,{pellets:srcBase,calibration:srcDet.calibration},points,frame,{pellets:basePellets});
           try{
             const cal=ep.detect(frame,pts);
+            cal.pellets=applyPruned(cal.pellets,v.pruned);
             const p0Base=i===0?basePellets:(views[0].basePellets||views[0].pellets);
             const p0Cal=i===0?cal.pellets:views[0].pellets;
             const baseOk=i===0 || ColonyFusion.register({colonies:p0Base},{colonies:basePellets}).accepted;
             const calOk=i===0 || ColonyFusion.register({colonies:p0Cal},{colonies:cal.pellets}).accepted;
-            if(baseOk && !calOk)views[i]={...ep.detect(frame,{}),basePellets,points:{},raw:v.raw,calWarning:'校准后配准失败，请切到此图重选'};
+            if(baseOk && !calOk)views[i]={...ep.detect(frame,{}),pellets:basePellets,basePellets,points:{},pruned:v.pruned,raw:v.raw,calWarning:'校准后配准失败，请切到此图重选'};
             else{
               const drift=patchDriftWarning(srcDet.calibration,cal.calibration);
-              views[i]={...cal,basePellets,points:pts,raw:v.raw,...(drift?{calWarning:drift}:{})};
+              views[i]={...cal,basePellets,points:pts,pruned:v.pruned,raw:v.raw,...(drift?{calWarning:drift}:{})};
             }
           }catch{
-            views[i]={...ep.detect(frame,{}),basePellets,points:{},raw:v.raw,calWarning:'未自动找到色卡，请切到此图重选'};
+            views[i]={...ep.detect(frame,{}),pellets:basePellets,basePellets,points:{},pruned:v.pruned,raw:v.raw,calWarning:'未自动找到色卡，请切到此图重选'};
           }
         }
         commitBatch(views,srcIdx,batch.frame,points);
@@ -581,9 +612,25 @@
   }
   for(const key in names){
     $('ep'+key[0].toUpperCase()+key.slice(1)).onclick=()=>{
-      reference=reference===key?'':key;controls();
+      reference=reference===key?'':key;
+      if(reference)batch.pruneMode=false;
+      controls();
     };
   }
+  $('epAutoRef').onclick=()=>{
+    const frame=active().frame;
+    if(busy || !frame)return;
+    reference='';batch.pruneMode=false;
+    const found=ep.autoPatches(frame,current()?.pellets||[]);
+    const pts={};
+    for(const k of ['white','black','red'])if(found[k])pts[k]={x:found[k].x,y:found[k].y};
+    const count=Object.keys(pts).length;
+    if(!count){notice('未自动找到极差小的标准色卡，请手动点击白/黑/红色块。');controls();return;}
+    return calibrate(pts).then(()=>{
+      const missing=['white','black','red'].filter(k=>!pts[k]).map(k=>names[k]);
+      if(missing.length)notice('已自动找到并应用 '+count+' 个极差最小色卡区域（未找到：'+missing.join('、')+'，可手动补选）。');
+    });
+  };
   $('epReset').onclick=()=>{reference='';return calibrate({});};
   canvas.onclick=event=>{
     if(busy || !active().frame)return;
@@ -599,8 +646,29 @@
     const label=labels.find(q=>dist(q)<=q.r);
     const hit=label?pellets.find(p=>p.rank===label.pelletRank):pellets.slice().sort((a,b)=>dist(a)-dist(b))[0];
     if(!hit || (!label && dist(hit)>Math.max(hit.a*2,Math.min(width,height)*.04)))return;
+    if(batch.pruneMode){
+      return run(async()=>{
+        const idx=batch.index,v=batch.views[idx],frame=batch.frame||await session.decode(v.raw);
+        const pruned=[...(v.pruned||[]),{x:hit.x,y:hit.y,r:Math.max(14,hit.a*1.5)}];
+        const basePellets=applyPruned(v.basePellets||v.pellets,pruned);
+        let updated={...v,pellets:applyPruned(v.pellets,pruned),basePellets,pruned};
+        const refIdx=batch.views.findIndex((u,i)=>i!==idx && Object.keys(u.points||{}).length>0);
+        if(refIdx>=0 && !Object.keys(v.points||{}).length){
+          const rv=batch.views[refIdx],rf=await session.decode(rv.raw);
+          const pts=ep.syncPatches(rf,{pellets:rv.basePellets||rv.pellets,calibration:rv.calibration},rv.points,frame,{pellets:basePellets});
+          try{
+            const cal=ep.detect(frame,pts);
+            cal.pellets=applyPruned(cal.pellets,pruned);
+            const drift=patchDriftWarning(rv.calibration,cal.calibration);
+            updated={...cal,basePellets,points:pts,pruned,raw:v.raw,...(drift?{calWarning:drift}:{})};
+          }catch{}
+        }
+        const views=batch.views.map((u,i)=>i===idx?updated:u);
+        commitBatch(views,idx,frame);
+      });
+    }
     const selected=label?.rowId?batch.rows.find(r=>r.id===label.rowId):batch.rows.find(p=>p.viewRanks[batch.index]===hit.rank);
-    if(!selected){notice('本图第 '+hit.rank+' 名（红度 '+score(hit.score)+'）未匹配到其余图片，可能该管位置偏离较大。');return;}
+    if(!selected){notice('本图第 '+hit.rank+' 名（红度 '+score(hit.score)+'）未匹配到其余图片，可点上方「删误检点」剔除误检并重新配准。');return;}
     batch.selected=selected.id;ranking();draw();
     $('epRows').children[selected.rank-1]?.scrollIntoView?.({block:'nearest'});
   };

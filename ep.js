@@ -96,6 +96,52 @@
       for(let x=Math.max(r,bx-step);x<=Math.min(w-1-r,bx+step);x+=fine)consider(x,y);
     return {x:bestX/(w-1),y:bestY/(h-1)};
   }
+  // Scan non-pellet regions for the white, black and red reference cards
+  // with minimal inner/border color spread.
+  function autoPatches(frame,pellets=[]){
+    const {data,width:w,height:h}=frame,r=Math.max(2,Math.round(Math.min(w,h)*.012));
+    const step=Math.max(3,Math.round(r*.6)),pad=Math.max(4,r+2);
+    const nearPellet=(x,y)=>pellets.some(p=>distance(p,x,y)<=Math.max((p.a||r)*2.2,r*2.5));
+    function findBest(key,prefilter,strictFit,costFn){
+      let bx=-1,by=-1,best=Infinity,bProbe=null;
+      function consider(x,y){
+        if(nearPellet(x,y))return;
+        const p=probePatch(frame,x,y,r,key);
+        if(!p || !strictFit(p.rgb))return;
+        const sc=costFn(p);
+        if(sc<best){best=sc;bx=x;by=y;bProbe=p;}
+      }
+      for(let y=pad;y<=h-1-pad;y+=step)
+        for(let x=pad;x<=w-1-pad;x+=step){
+          const k=(y*w+x)*4;
+          if(prefilter(data[k],data[k+1],data[k+2]))consider(x,y);
+        }
+      if(bx<0)return null;
+      const fx=bx,fy=by,fine=Math.max(1,Math.floor(step/3));
+      for(let y=Math.max(pad,fy-step);y<=Math.min(h-1-pad,fy+step);y+=fine)
+        for(let x=Math.max(pad,fx-step);x<=Math.min(w-1-pad,fx+step);x+=fine)consider(x,y);
+      return {x:bx/(w-1),y:by/(h-1),rgb:bProbe.rgb,spread:bProbe.innerSpread};
+    }
+    const chroma=c=>Math.max(...c)-Math.min(...c);
+    const white=findBest('white',
+      (R,G,B)=>Math.min(R,G,B)>=185 && Math.max(R,G,B)-Math.min(R,G,B)<=28,
+      c=>Math.min(...c)>=200 && chroma(c)<=22,
+      p=>p.innerSpread+.6*p.outerSpread+(Math.min(...p.rgb)>=253?4:0)-.06*Math.min(248,Math.min(...p.rgb)));
+    const black=findBest('black',
+      (R,G,B)=>Math.max(R,G,B)<=90 && Math.max(R,G,B)-Math.min(R,G,B)<=28,
+      c=>Math.max(...c)<=85 && chroma(c)<=25,
+      p=>p.innerSpread+.6*p.outerSpread+.15*Math.max(...p.rgb));
+    const blkG=black?black.rgb[1]:0;
+    const red=findBest('red',
+      (R,G,B)=>R>=110 && 100*(R-G)/R>=25 && R-B>=22,
+      c=>c[0]>=120 && excess(c)>=30 && c[0]-c[2]>=30,
+      p=>p.innerSpread+.6*p.outerSpread+(p.rgb[0]>=252?8:0)+(p.rgb[1]-blkG<15?16:0)-.06*Math.min(40,Math.max(0,p.rgb[1]-blkG)));
+    const out={};
+    if(white)out.white=white;
+    if(black)out.black=black;
+    if(red)out.red=red;
+    return out;
+  }
   function cloudStats(list){
     const mean=f=>list.reduce((s,p)=>s+f(p),0)/list.length;
     const cx=mean(p=>p.x),cy=mean(p=>p.y);
@@ -572,7 +618,7 @@
     }
     return session.zip(entries);
   }
-  const api={detect,calibrate,measure,fuse,queue,csv,bundle,syncPatches,missingViews,spatialOrder,chartStats,summarizeReplicates,replicateCsv};
+  const api={detect,calibrate,measure,fuse,queue,csv,bundle,syncPatches,autoPatches,missingViews,spatialOrder,chartStats,summarizeReplicates,replicateCsv};
   if(node)module.exports=api;
   else globalThis.EPTubes=api;
 })();

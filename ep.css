@@ -14,6 +14,10 @@
 #epStatus{background:var(--warm);color:var(--warn);padding:9px 14px;border-radius:9px;margin-bottom:10px;overflow-wrap:anywhere}
 .epStage{background:var(--stage);color:var(--stageInk);text-align:center;position:relative}
 #epCanvas{display:block;width:auto;height:auto;max-width:100%;max-height:57vh;margin:auto;cursor:crosshair}
+#epCanvas[data-prune=true]{cursor:not-allowed}
+#epViews{flex-wrap:wrap;gap:6px}
+#epPruneMode[aria-pressed=true]{background:#ffe4e9;color:var(--red);font-weight:650}
+[data-theme=dark] #epPruneMode[aria-pressed=true]{background:#4c1d27;color:#fda4af}
 #epAim{position:absolute;left:50%;top:45%;width:94px;height:94px;transform:translate(-50%,-50%);border:2px dashed #7ee5d7;border-radius:50%}
 #epAim:before,#epAim:after{content:"";position:absolute;top:50%;left:50%;width:18px;height:2px;background:#7ee5d7;transform:translate(-50%,-50%)}
 #epAim:after{transform:translate(-50%,-50%) rotate(90deg)}
