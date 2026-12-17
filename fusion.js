@@ -128,6 +128,19 @@
     return [a,-b,c,b,a,d,0,0];
   }
 
+  // Detached pairs may be close to each other. Measure isolation from
+  // the second neighbour, then use the core only to seed the full fit.
+  function core(points){
+    const d=points.map(p=>points.map(q=>Math.hypot(p.x-q.x,p.y-q.y)).sort((a,b)=>a-b)[2]);
+    const limit=d.slice().sort((a,b)=>a-b)[d.length>>1]*1.85;
+    const keep=points.filter((_,i)=>d[i]<=limit);
+    const list=keep.length>=points.length-2?keep:points;
+    const mean=fn=>list.reduce((s,p)=>s+fn(p),0)/list.length;
+    const x=mean(p=>p.x),y=mean(p=>p.y);
+    const scale=Math.sqrt(2*mean(p=>(p.x-x)**2+(p.y-y)**2));
+    return {x,y,scale,list};
+  }
+
   function register(primary,other){
     const n=Math.min(primary.colonies.length,other.colonies.length);
     const fail=reason=>({accepted:false,reason,matches:[]});
@@ -136,7 +149,20 @@
     const raw=canonical(other),ref=canonical(primary);
     if(!raw.concat(ref).every(p=>Number.isFinite(p.x+p.y)))return fail('点位退化');
     const candidates=[];
-    for(const seed of seeds(raw,ref)){
+    const starts=seeds(raw,ref);
+    let ratio=1;
+    if(!primary.dish && n>=8 && Math.max(raw.length,ref.length)<=80){
+      const a=core(raw),b=core(ref);
+      if(a.scale>0 && b.scale>0 && (a.list.length<raw.length || b.list.length<ref.length)){
+        ratio=b.scale/a.scale;
+        for(const {m} of seeds(canonical({colonies:a.list}),canonical({colonies:b.list}))){
+          const c=m[0]*ratio,s=m[3]*ratio;
+          starts.push({m:[c,-s,b.x+b.scale*m[2]-c*a.x+s*a.y,
+            s,c,b.y+b.scale*m[5]-s*a.x-c*a.y,0,0]});
+        }
+      }
+    }
+    for(const seed of starts){
       let m=seed.m;
       for(const cap of [.075,.062,.052,.045,.038,.033,.028,.022,.017,.013,.01,.008]){
         const pairs=mutual(raw.map(p=>mapPoint(p,m)),ref,cap);
@@ -148,7 +174,7 @@
       }
       const det=m[0]*m[4]-m[1]*m[3],normSq=m[0]*m[0]+m[1]*m[1]+m[3]*m[3]+m[4]*m[4];
       const scale=det>0?Math.sqrt(det):NaN;
-      if(!(scale>.75 && scale<1.3) || normSq/det>=2.6 || Math.hypot(m[6],m[7])>.32)continue;
+      if(!(scale/ratio>.75 && scale/ratio<1.3) || normSq/det>=2.6 || Math.hypot(m[6],m[7])>.32)continue;
       const matches=mutual(raw.map(p=>mapPoint(p,m)),ref,.009);
       const angle=(Math.atan2(m[3]-m[1],m[0]+m[4])/rad+360)%360;
       candidates.push({matches,angle,scale,matrix:m});

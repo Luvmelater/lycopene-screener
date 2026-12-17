@@ -4,7 +4,7 @@
   const node=typeof module==='object' && module.exports;
   const fusion=node?require('./fusion'):globalThis.ColonyFusion;
   const session=node?require('./session'):globalThis.ColonySession;
-  const channels=[0,1,2];
+  const channels=[0,1,2],blackMax=60;
   const median=values=>{
     const sorted=values.slice().sort((a,b)=>a-b),n=sorted.length;
     return (sorted[(n-1)>>1]+sorted[n>>1])/2;
@@ -20,6 +20,7 @@
   function samplePatch({data,width,height},point){
     const radius=Math.max(2,Math.round(Math.min(width,height)*.012));
     const x=Math.round(point.x*(width-1)),y=Math.round(point.y*(height-1)),colors=[];
+    if(!(x>=radius && y>=radius && x+radius<width && y+radius<height))throw Error('参考色采样框超出图像边界');
     for(let j=Math.max(0,y-radius);j<=Math.min(height-1,y+radius);j++)
       for(let i=Math.max(0,x-radius);i<=Math.min(width-1,x+radius);i++){
         const k=(j*width+i)*4;
@@ -33,7 +34,7 @@
       if(points[key])patches[key]=samplePatch(frame,points[key]);
     }
     const black=patches.black?.rgb||[0,0,0],white=patches.white?.rgb;
-    if(Math.max(...black)>120)throw Error('黑色参考过亮（当前 RGB '+fmt(black)+'，最亮通道需 ≤ 120），请点深黑色哑光纸或黑胶带');
+    if(!patchFits(black,'black'))throw Error('黑色参考过亮（当前 RGB '+fmt(black)+'，最亮通道需 ≤ '+blackMax+'），请点深黑色哑光纸或黑胶带');
     if(white && channels.some(i=>white[i]-black[i]<65)){
       const gap=Math.min(...channels.map(i=>Math.round(white[i]-black[i])));
       throw Error('白色参考偏暗或与黑基准太近（当前 RGB '+fmt(white)+'，三通道差最小仅 '+gap+'，需 ≥ 65），请点纯白无字区');
@@ -50,13 +51,14 @@
   const colorDist=(a,b)=>Math.hypot(a[0]-b[0],a[1]-b[1],a[2]-b[2]);
   function patchFits(rgb,key){
     const chroma=Math.max(...rgb)-Math.min(...rgb);
-    if(key==='black')return Math.max(...rgb)<=105 && chroma<=35;
+    if(key==='black')return Math.max(...rgb)<=blackMax && chroma<=35;
     if(key==='white')return Math.min(...rgb)>=165 && chroma<=35;
     return excess(rgb)>=15 && rgb[0]-rgb[2]>=12;
   }
   // Estimate median color together with inner/border dispersion so patch
   // tracking stays centered on uniform tape instead of stopping on an edge.
   function probePatch({data,width:w,height:h},cx,cy,r,key){
+    if(cx<r || cy<r || cx+r>=w || cy+r>=h)return null;
     const step=Math.max(1,Math.round(r/4)),rs=[],gs=[],bs=[];
     for(let y=Math.max(0,cy-r);y<=Math.min(h-1,cy+r);y+=step)
       for(let x=Math.max(0,cx-r);x<=Math.min(w-1,cx+r);x+=step){
@@ -75,26 +77,36 @@
     }).sort((a,b)=>a-b);
     return {rgb,innerSpread,outerSpread:outer[Math.floor(.75*(outer.length-1))]};
   }
+  function sameMaterial(rgb,src,key){
+    if(key==='white'){
+      const delta=rgb.map((v,i)=>v-src[i]);
+      return Math.max(...delta)-Math.min(...delta)<=22 && Math.max(...delta.map(Math.abs))<=62;
+    }
+    if(colorDist(rgb,src)>(key==='black'?19:34))return false;
+    return key!=='red' || (Math.abs(excess(rgb)-excess(src))<=6 &&
+      Math.abs(rgb[2]/rgb[0]-src[2]/src[0])<=.07);
+  }
   function matchPatch(frame,approx,key,srcRgb){
     const {width:w,height:h}=frame,r=Math.max(2,Math.round(Math.min(w,h)*.012));
     const cx=Math.round(approx.x*(w-1)),cy=Math.round(approx.y*(h-1));
-    const cur=probePatch(frame,cx,cy,r,key);
-    if(cur && colorDist(cur.rgb,srcRgb)<=75 && cur.innerSpread<=16 && cur.outerSpread<=24)return approx;
     const reach=Math.round(Math.max(w,h)*.08),step=Math.max(2,Math.round(r*.6));
     let bestX=cx,bestY=cy,bestScore=Infinity;
     function consider(x,y){
       const p=probePatch(frame,x,y,r,key);
-      if(!p)return;
+      if(!p || p.innerSpread>16 || p.outerSpread>24 || !sameMaterial(p.rgb,srcRgb,key))return;
       const score=colorDist(p.rgb,srcRgb)+2.5*p.innerSpread+.5*p.outerSpread+.15*Math.hypot(x-cx,y-cy);
       if(score<bestScore){bestScore=score;bestX=x;bestY=y;}
     }
+    consider(cx,cy);
     for(let y=Math.max(r,cy-reach);y<=Math.min(h-1-r,cy+reach);y+=step)
       for(let x=Math.max(r,cx-reach);x<=Math.min(w-1-r,cx+reach);x+=step)consider(x,y);
-    if(!Number.isFinite(bestScore))return approx;
+    if(!Number.isFinite(bestScore))return null;
     const fine=Math.max(1,Math.floor(step/3)),bx=bestX,by=bestY;
     for(let y=Math.max(r,by-step);y<=Math.min(h-1-r,by+step);y+=fine)
       for(let x=Math.max(r,bx-step);x<=Math.min(w-1-r,bx+step);x+=fine)consider(x,y);
-    return {x:bestX/(w-1),y:bestY/(h-1)};
+    const point={x:bestX/(w-1),y:bestY/(h-1),srcRgb};
+    const {rgb}=samplePatch(frame,point);
+    return patchFits(rgb,key) && sameMaterial(rgb,srcRgb,key)?point:null;
   }
   // Scan non-pellet regions for the white, black and red reference cards
   // with minimal inner/border color spread.
@@ -108,7 +120,9 @@
         if(nearPellet(x,y))return;
         const p=probePatch(frame,x,y,r,key);
         if(!p || !strictFit(p.rgb))return;
-        const sc=costFn(p);
+        const edge=Math.min(x,y,w-1-x,h-1-y);
+        if((key==='white' && edge<2*r) || p.innerSpread>16 || p.outerSpread>24)return;
+        const sc=costFn(p)+(key==='red' ? .5:3)*Math.max(0,5-edge/r);
         if(sc<best){best=sc;bx=x;by=y;bProbe=p;}
       }
       for(let y=pad;y<=h-1-pad;y+=step)
@@ -128,14 +142,14 @@
       c=>Math.min(...c)>=200 && chroma(c)<=22,
       p=>p.innerSpread+.6*p.outerSpread+(Math.min(...p.rgb)>=253?4:0)-.06*Math.min(248,Math.min(...p.rgb)));
     const black=findBest('black',
-      (R,G,B)=>Math.max(R,G,B)<=90 && Math.max(R,G,B)-Math.min(R,G,B)<=28,
-      c=>Math.max(...c)<=85 && chroma(c)<=25,
+      (R,G,B)=>Math.max(R,G,B)<=blackMax && Math.max(R,G,B)-Math.min(R,G,B)<=28,
+      c=>Math.max(...c)<=blackMax && chroma(c)<=25,
       p=>p.innerSpread+.6*p.outerSpread+.15*Math.max(...p.rgb));
     const blkG=black?black.rgb[1]:0;
     const red=findBest('red',
       (R,G,B)=>R>=110 && 100*(R-G)/R>=25 && R-B>=22,
       c=>c[0]>=120 && excess(c)>=30 && c[0]-c[2]>=30,
-      p=>p.innerSpread+.6*p.outerSpread+(p.rgb[0]>=252?8:0)+(p.rgb[1]-blkG<15?16:0)-.06*Math.min(40,Math.max(0,p.rgb[1]-blkG)));
+      p=>p.innerSpread+.6*p.outerSpread+Math.max(0,78-excess(p.rgb))*2+(p.rgb[0]>=252?8:0)+(p.rgb[1]-blkG<15?16:0)-.06*Math.min(40,Math.max(0,p.rgb[1]-blkG)));
     const out={};
     if(white)out.white=white;
     if(black)out.black=black;
@@ -169,8 +183,9 @@
           approx={x:Math.max(0,Math.min(1,x/(dstFrame.width-1))),y:Math.max(0,Math.min(1,y/(dstFrame.height-1)))};
         }
       }
-      const srcRgb=srcView?.calibration?.patches?.[key]?.rgb||samplePatch(srcFrame,p).rgb;
-      mapped[key]=matchPatch(dstFrame,approx,key,srcRgb);
+      const srcRgb=p.srcRgb||srcView?.calibration?.patches?.[key]?.rgb||samplePatch(srcFrame,p).rgb;
+      const match=matchPatch(dstFrame,approx,key,srcRgb);
+      if(match)mapped[key]=match;
     }
     return mapped;
   }
@@ -204,18 +219,19 @@
         pixels.push([data[k],data[k+1],data[k+2]]);
       }
     if(pixels.length<5)return null;
-    // Apply brightness/chroma tests in the same space as the measurement.
-    // Sensor clipping is checked separately on the original RGB values.
+    // Glare rejection affects the score only, never the detected shape.
     const colors=pixels.map(c=>correct(c,calibration));
     const base=median(colors.map(c=>c[1]+c[2]))/2;
-    const clean=pixels.filter((_,i)=>{
+    let clean=pixels.filter((_,i)=>{
       const [r,g,b]=colors[i];
       return Math.min(r,g,b)<235 && (g+b)/2<base+Math.max(18,.14*base)
         && !(g>190 && Math.max(r,g,b)-Math.min(r,g,b)<14);
     });
-    if(clean.length<Math.max(4,pixels.length*.25))return null;
+    const unreliable=clean.length<Math.max(4,pixels.length*.25);
+    if(unreliable)clean=pixels;
     const rgb=rgbMedian(clean),normalized=correct(rgb,calibration);
     const glare=1-clean.length/pixels.length,warnings=[];
+    if(unreliable)warnings.push('校准后有效像素不足，需复核');
     if(glare>.1)warnings.push('反光较多');
     if(clean.filter(c=>Math.max(...c)>=250).length>=clean.length*.1)warnings.push('高光过曝');
     if(Math.max(...rgb)<75)warnings.push('曝光不足');
@@ -230,15 +246,32 @@
 
   function detect(frame,points={},single=false){
     const {data,width:w,height:h}=frame,side=Math.min(w,h);
-    const calibration=calibrate(frame,points),{gain,black,patches}=calibration;
+    const calibration=calibrate(frame,points),{patches}=calibration;
     const reach=single ? .24*side:Math.max(w,h);
     const left=Math.max(0,Math.floor(w/2-reach)),right=Math.min(w,Math.ceil(w/2+reach));
     const top=Math.max(0,Math.floor(h/2-reach)),bottom=Math.min(h,Math.ceil(h/2+reach));
+    // Compensate strong green casts using only a sparse whole-frame sample.
+    const cast=[];
+    for(let k=0;k<data.length;k+=4*97)cast.push(data[k+1]-data[k]);
+    const greenBias=median(cast);
+    const offset=greenBias>18?Math.min(32,greenBias+3):0;
+    // A dim frame with unequal channel ceilings needs a separate
+    // stretch for segmentation. No calibration points enter this estimate.
+    const lo=[255,255,255],hi=[0,0,0];
+    for(let k=0;k<data.length;k+=4*17)for(let c=0;c<3;c++){
+      lo[c]=Math.min(lo[c],data[k+c]);hi[c]=Math.max(hi[c],data[k+c]);
+    }
+    const stretch=Math.max(...hi)<230 && Math.max(...lo)<40 &&
+      Math.min(...hi)>150 && Math.max(...hi)-Math.min(...hi)>12;
+    const factors=channels.map(i=>255/(hi[i]-lo[i]||1));
     const mask=new Uint8Array(w*h),queue=new Int32Array((right-left)*(bottom-top));
     for(let y=top;y<bottom;y++)for(let x=left;x<right;x++){
       const i=y*w+x,k=i*4;
-      const r=(data[k]-black[0])*gain[0],g=(data[k+1]-black[1])*gain[1],b=(data[k+2]-black[2])*gain[2];
-      if(r>38 && r-g>=14 && r-b>=12)mask[i]=1;
+      let r=data[k],g=data[k+1],b=data[k+2];
+      if(stretch){
+        r=(r-lo[0])*factors[0];g=(g-lo[1])*factors[1];b=(b-lo[2])*factors[2];
+      }
+      if(r>38 && (stretch?r-g>=13 && r-b>=11:r-g+offset>=14 && r-b>=12))mask[i]=1;
     }
     const hits=[],minArea=Math.max(14,Math.round(side*side*.000035));
     for(let y=top;y<bottom;y++)for(let x=left;x<right;x++){
@@ -316,7 +349,17 @@
   }
   function fusePeer(views,orderMode='row'){
     if(!views.length)return {rows:[],registrations:[],anchorIndex:-1};
-    const anchorIdx=chooseAnchor(views),anchor=views[anchorIdx];
+    // Preserve original view indices even when a calibration failed.
+    const patches=v=>v.calibration?.patches||{};
+    const ref=views.reduce((a,b)=>Object.keys(patches(b)).length>Object.keys(patches(a)).length?b:a);
+    const keys=Object.keys(patches(ref));
+    const eligible=views.map((v,i)=>i).filter(i=>!views[i].calWarning && keys.every(k=>{
+      const rgb=patches(views[i])[k]?.rgb;
+      return rgb && sameMaterial(rgb,ref.points?.[k]?.srcRgb||patches(ref)[k].rgb,k);
+    }));
+    const excluded={accepted:false,count:0,reason:'色卡缺失或基准不一致，未纳入统计'};
+    if(!eligible.length)return {rows:[],anchorIndex:-1,registrations:views.map(()=>excluded)};
+    const anchorIdx=eligible[chooseAnchor(eligible.map(i=>views[i]))],anchor=views[anchorIdx];
     const empty=()=>views.map(()=>null);
     const rows=anchor.pellets.map(p=>({...p,viewScores:empty(),viewWarnings:empty(),viewRanks:empty()}));
     rows.forEach((r,idx)=>{
@@ -329,6 +372,7 @@
     registrations[anchorIdx]={accepted:true,anchor:true,count:anchor.pellets.length,total:anchor.pellets.length,rescued:0,added:0,unmatchedRanks:[]};
     for(let v=0;v<views.length;v++){
       if(v===anchorIdx)continue;
+      if(!eligible.includes(v)){registrations[v]=excluded;continue;}
       const {pellets}=views[v];
       const {matches,...info}=fusion.register({colonies:anchor.pellets},{colonies:pellets});
       if(!info.accepted){
@@ -374,11 +418,22 @@
       const unmatchedRanks=pellets.filter((_,i)=>!seenO.has(i)).map(p=>p.rank);
       registrations[v]={...info,count:matches.length+rescued,total:pellets.length,rescued,added,unmatchedRanks};
     }
-    const cleanRows=rows.map(({fromUnion,...p})=>({...p,fromUnion,...summarize(p.viewScores)}))
-      .filter(p=>!(views.length>=3 && p.fromUnion && p.views<2))
+    const accepted=registrations.filter(r=>r.accepted).length;
+    // Require corroboration before assigning any spatial numbers, including
+    // when the chosen anchor itself contains the spurious point.
+    const measured=rows.map(p=>({...p,...summarize(p.viewScores)}));
+    const minSupport=accepted<3?1:Math.ceil(accepted/2);
+    const quarantined=measured.filter(p=>p.views<minSupport);
+    const cleanRows=measured.filter(p=>p.views>=minSupport)
       .map(({fromUnion,...p})=>p);
+    for(const p of quarantined)p.viewRanks.forEach((rank,i)=>{
+      if(rank==null)return;
+      const reg=registrations[i];
+      reg.unmatchedRanks.push(rank);
+      reg.quarantined=(reg.quarantined||0)+1;
+    });
     const ordered=spatialOrder(cleanRows,orderMode).map(p=>({...p,id:'#'+p.seq}));
-    return {rows:rank(ordered),registrations,anchorIndex:anchorIdx};
+    return {rows:rank(ordered),registrations,anchorIndex:anchorIdx,quarantined};
   }
   function fuse(views,options={}){
     if(options?.peer)return fusePeer(views,options.orderMode||'row');
@@ -468,6 +523,53 @@
     tagged.sort((a,b)=>mode==='row'?(a.gridRow-b.gridRow || a.gridCol-b.gridCol):(a.gridCol-b.gridCol || a.gridRow-b.gridRow));
     return tagged.map((item,i)=>({...item,seq:i+1}));
   }
+  // Lock the first saved layout. Only one observation can occupy each
+  // slot. For symmetric racks require the same orientation in the frame.
+  function alignReplicate(template,items){
+    if(!template?.length)return items;
+    if(!items.length || !template.concat(items).every(p=>Number.isFinite(p.x)&&Number.isFinite(p.y)))return null;
+    const reg=fusion.register({colonies:template},{colonies:items});
+    const pitch=pitchOf(template)||12;
+    const a=cloudStats(template),b=cloudStats(items);
+    let projected=items;
+    if(reg.accepted && Math.min(reg.angle,360-reg.angle)>=35)return null;
+    if(reg.accepted){
+      projected=items.map(p=>mapForward(p,b,reg.matrix,a));
+    }else if(template.length>=6 && items.length>=6){
+      // Different camera distances between runs change the rack pitch.
+      // Estimate translation from the central cloud, ignoring detached specks.
+      const step=pitchOf(items);
+      const core=items.filter(p=>items.some(q=>q!==p && distance(p,q.x,q.y)<step*1.8));
+      if(!step || core.length<4)return null;
+      const center=cloudStats(core);
+      const rms=(list,c,k)=>Math.sqrt(list.reduce((s,p)=>s+(p[k]-c[k==='x'?'cx':'cy'])**2,0)/list.length);
+      const ratio=k=>{
+        const scale=rms(template,a,k)/rms(core,center,k);
+        return Number.isFinite(scale) && scale>0?scale:1;
+      };
+      const sx=ratio('x'),sy=ratio('y');
+      const normalized=items.map(p=>({x:a.cx+(p.x-center.cx)*sx,y:a.cy+(p.y-center.cy)*sy}));
+      const support=cloud=>template.filter(slot=>cloud.some(p=>distance(p,slot.x,slot.y)<pitch*.32)).length;
+      if(support(normalized)>support(items))projected=normalized;
+    }
+    // Perspective can enlarge the front row. Keep each search radius below
+    // half its own nearest slot distance, even when pitches are nonuniform.
+    const radii=template.map(slot=>.42*Math.min(pitch*1.25,
+      ...template.filter(q=>q!==slot).map(q=>distance(q,slot.x,slot.y))));
+    const candidates=[];
+    projected.forEach((p,i)=>template.forEach((slot,j)=>{
+      const d=distance(p,slot.x,slot.y);
+      if(d<radii[j])candidates.push({i,j,d});
+    }));
+    const used=new Set(),slots=new Set(),out=[];
+    for(const {i,j} of candidates.sort((a,b)=>a.d-b.d)){
+      if(used.has(i)||slots.has(j))continue;
+      const {seq,gridRow,gridCol}=template[j];
+      out.push({...items[i],seq,gridRow,gridCol,id:'#'+seq});
+      used.add(i);slots.add(j);
+    }
+    return out.length>=Math.ceil(template.length*.6)?out.sort((a,b)=>a.seq-b.seq):null;
+  }
   function chartStats(rows){
     const scores=(rows||[]).map(r=>r.score).filter(Number.isFinite);
     if(!scores.length)return {n:0,median:null,mean:null,min:null,max:null};
@@ -541,21 +643,32 @@
       const diffs=[];
       for(let i=0;i<Math.min(aScores.length,bScores.length);i++)
         if(Number.isFinite(aScores[i]) && Number.isFinite(bScores[i]))diffs.push(aScores[i]-bScores[i]);
-      if(diffs.length<2)return null;
-      const st=sampleStats(diffs),t=st.sem===0?(st.mean===0?0:Math.sign(st.mean)*Infinity):st.mean/st.sem;
-      return {t,df:diffs.length-1,p:st.sem===0?(st.mean===0?1:0):tTwoSidedP(t,diffs.length-1),pairs:diffs.length};
+      const st=sampleStats(diffs),result={pairs:diffs.length,diff:st.mean};
+      if(st.n<2)return {...result,diagnostic:'有效配对不足'};
+      if(st.sd<=Number.EPSILON*Math.max(1,...diffs.map(Math.abs))*8)return {...result,diagnostic:'配对差零方差'};
+      const t=st.mean/st.sem;
+      return {...result,t,df:st.n-1,p:tTwoSidedP(t,st.n-1)};
     }
     const va=aScores.filter(Number.isFinite),vb=bScores.filter(Number.isFinite);
     if(va.length<2 || vb.length<2)return null;
     const sa=sampleStats(va),sb=sampleStats(vb),vaV=sa.sd*sa.sd/sa.n,vbV=sb.sd*sb.sd/sb.n,se2=vaV+vbV;
-    if(se2===0)return {t:sa.mean===sb.mean?0:Math.sign(sa.mean-sb.mean)*Infinity,df:va.length+vb.length-2,p:sa.mean===sb.mean?1:0};
+    if(se2===0 || (new Set(va).size===1 && new Set(vb).size===1))return {diagnostic:'两组零方差'};
     const t=(sa.mean-sb.mean)/Math.sqrt(se2);
     const df=(se2*se2)/((vaV*vaV)/(va.length-1)+(vbV*vbV)/(vb.length-1));
     return {t,df,p:tTwoSidedP(t,df)};
   }
   const starsOf=p=>p==null?'—':p<.0001?'****':p<.001?'***':p<.01?'**':p<.05?'*':'ns';
   function summarizeReplicates(replicates,options={}){
-    const reps=replicates||[],method=options.method==='paired'?'paired':'welch',labelsMap=options.labels||{};
+    // Older callers may provide grid positions without image coordinates.
+    const first=replicates?.[0]?.items||[];
+    const gridKey=p=>p.gridRow+','+p.gridCol;
+    const grid=new Map(first.map(p=>[gridKey(p),p.seq]));
+    const hasGrid=first.length && grid.size===first.length && first.every(p=>p.gridRow && p.gridCol);
+    const reps=(replicates||[]).map(rep=>{
+      if(!hasGrid || rep.layout || !rep.items?.every(p=>p.gridRow && p.gridCol))return rep;
+      return {...rep,items:rep.items.filter(p=>grid.has(gridKey(p))).map(p=>({...p,seq:grid.get(gridKey(p))}))};
+    });
+    const method=options.method==='paired'?'paired':'welch',labelsMap=options.labels||{};
     const seqSet=new Set();
     for(const rep of reps)for(const item of rep.items||[])seqSet.add(item.seq);
     const seqs=Array.from(seqSet).sort((a,b)=>a-b);
@@ -579,7 +692,7 @@
         if(row===ctrl){row.isControl=true;row.diff=0;row.stars='对照';continue;}
         if(Number.isFinite(row.mean) && Number.isFinite(ctrl.mean))row.diff=row.mean-ctrl.mean;
         const res=compareScores(row.scores,ctrl.scores,method);
-        if(res){row.t=res.t;row.df=res.df;row.p=res.p;row.stars=starsOf(res.p);}
+        if(res)Object.assign(row,res,{stars:starsOf(res.p)});
       }
       const tested=rows.filter(r=>!r.isControl && Number.isFinite(r.p)).sort((a,b)=>a.p-b.p);
       let prev=1;
@@ -588,16 +701,17 @@
         tested[i].q=Math.min(1,prev);
       }
     }
+    for(const row of rows)row.qStars=starsOf(row.q);
     const maxTop=rows.reduce((m,r)=>Math.max(m,Number.isFinite(r.mean)?r.mean+(r.sd||0):0,...r.valid),0);
     return {replicates:reps,rows,controlSeq:ctrl?ctrl.seq:null,method,maxTop};
   }
   function replicateCsv(summary){
     const reps=summary?.replicates||[],rows=summary?.rows||[],method=summary?.method==='paired'?'配对t检验':'Welch t检验';
-    const header=['顺位','名称','行','列','均值','中位数','标准差SD','标准误SEM','重复次数','检验方法','对照顺位','均值差','t值','自由度','p值','q值(BH)','显著性'];
+    const header=['顺位','名称','行','列','均值','中位数','标准差SD','标准误SEM','重复次数','检验方法','对照顺位','均值差','t值','自由度','p值','q值(BH)','原始p显著性','BH q显著性','有效配对数','检验诊断'];
     for(const rep of reps)header.push(rep.name);
     const lines=rows.map(r=>[
       r.seq,safeCellId(r.name),r.gridRow,r.gridCol,r.mean,r.median,r.sd,r.sem,r.n,
-      summary.controlSeq!=null?method:'',summary.controlSeq,r.diff,r.t,r.df,r.p,r.q,r.stars,...r.scores
+      summary.controlSeq!=null?method:'',summary.controlSeq,r.diff,r.t,r.df,r.p,r.q,r.stars,r.qStars,r.pairs,r.diagnostic,...r.scores
     ]);
     return '\uFEFF'+[header,...lines].map(csvLine).join('\r\n');
   }
@@ -618,7 +732,7 @@
     }
     return session.zip(entries);
   }
-  const api={detect,calibrate,measure,fuse,queue,csv,bundle,syncPatches,autoPatches,missingViews,spatialOrder,chartStats,summarizeReplicates,replicateCsv};
+  const api={sameMaterial,blackMax,alignReplicate,detect,calibrate,measure,fuse,queue,csv,bundle,syncPatches,autoPatches,missingViews,spatialOrder,chartStats,summarizeReplicates,replicateCsv};
   if(node)module.exports=api;
   else globalThis.EPTubes=api;
 })();

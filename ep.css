@@ -142,3 +142,6 @@
   #epSettings{font-size:.8125rem}
   #epId{width:5.7em}
 }
+.epRepNote{font-size:.82rem;color:var(--muted);line-height:1.5}
+#epRepTableWrap{overflow-x:auto}
+.epRepLine{min-width:740px;grid-template-columns:1fr 1.15fr .8fr 2fr .9fr .7fr}

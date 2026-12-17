@@ -1,16 +1,16 @@
 <!doctype html>
 <html lang="zh-CN">
 <head>
-<meta id="assetVersion" content="e240c51d1fb2">
+<meta id="assetVersion" content="9de8ce5f91f8">
 <meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
 <meta name="theme-color" content="#eff3f3"><title>LycoScope · 菌落筛选工作台</title>
 <link rel="manifest" href="./manifest.webmanifest">
 <link rel="icon" type="image/png" href="./icon-192.png">
 <link rel="apple-touch-icon" href="./icon-192.png">
-<link rel="stylesheet" href="./style.css?v=e240c51d1fb2">
-<script src="./detector.js?v=e240c51d1fb2" defer></script><script src="./fusion.js?v=e240c51d1fb2" defer></script><script src="./demo.js?v=e240c51d1fb2" defer></script><script src="./results.js?v=e240c51d1fb2" defer></script><script src="./distribution.js?v=e240c51d1fb2" defer></script><script src="./viewer.js?v=e240c51d1fb2" defer></script><script src="./capture.js?v=e240c51d1fb2" defer></script><script src="./session.js?v=e240c51d1fb2" defer></script><script src="./app.js?v=e240c51d1fb2" defer></script>
-<link rel="stylesheet" href="./ep.css?v=e240c51d1fb2">
-<script src="./ep.js?v=e240c51d1fb2" defer></script><script src="./ep-ui.js?v=e240c51d1fb2" defer></script>
+<link rel="stylesheet" href="./style.css?v=9de8ce5f91f8">
+<script src="./detector.js?v=9de8ce5f91f8" defer></script><script src="./fusion.js?v=9de8ce5f91f8" defer></script><script src="./demo.js?v=9de8ce5f91f8" defer></script><script src="./results.js?v=9de8ce5f91f8" defer></script><script src="./distribution.js?v=9de8ce5f91f8" defer></script><script src="./viewer.js?v=9de8ce5f91f8" defer></script><script src="./capture.js?v=9de8ce5f91f8" defer></script><script src="./session.js?v=9de8ce5f91f8" defer></script><script src="./app.js?v=9de8ce5f91f8" defer></script>
+<link rel="stylesheet" href="./ep.css?v=9de8ce5f91f8">
+<script src="./ep.js?v=9de8ce5f91f8" defer></script><script src="./ep-ui.js?v=9de8ce5f91f8" defer></script>
 </head>
 <body>
 <header class="topbar"><div class="navwrap">
@@ -250,13 +250,14 @@
         </div>
       </figcaption>
       <div id="epRepChips"></div>
+      <p class="epRepNote">按首组管位配对，请保持摆放方向。柱上依次为原始 p / BH q 星号，着色依据 BH q &lt; 0.05。复核项见表格。</p>
       <div id="epRepPlot"></div>
       <div id="epRepKeyBar">
         <div id="epRepKey"></div>
         <span class="epRepNameForm"><input id="epRepNameInput" maxlength="20" placeholder="重命名选中样本" aria-label="重命名选中样本"><button id="epRepNameApply" class="textbtn" type="button">改名</button></span>
       </div>
       <div id="epRepTableWrap">
-        <div class="epRepLine epRepHead"><span>样本</span><span>均值 ± 误差</span><span>与对照差</span><span>p 值 (q)</span><span>显著性</span><span>操作</span></div>
+        <div class="epRepLine epRepHead"><span>样本</span><span>均值 ± 误差</span><span>与对照差</span><span>检验结果</span><span>p / BH q</span><span>操作</span></div>
         <div id="epRepTable"></div>
       </div>
     </figure>
@@ -266,8 +267,8 @@
 <dialog id="guide"><div class="panelhead"><h2>使用说明</h2><button id="closeHelp" class="help" aria-label="关闭"><i data-icon="close"></i></button></div><div class="guidebody">
   <h3>EP 管沉淀筛选</h3>
   <p>实时逐管时，先设置管号和每管次数。将单个沉淀对准圆心，调整角度后逐次确认。也可每次选一张照片。达到次数即保存并换号，撤销可重测上一管的末次读数。</p>
-  <p>全图批量时保持排列，拍照或多选同一组管。主图确定编号，其余图各自配准。点排名查看各图红度和名次。未匹配和已跳过的图不参与中位数，极差是最高与最低分之差。</p>
-  <p>可在参考色校准中选择任意组合。全图按相同画面位置逐图采样，移动过色块时请逐图核对。逐管校准仅影响后续读数。两种模式各自保存本页数据，关闭前请分别导出。</p>
+  <p>全图批量时保持排列，拍照或多选同一组管。首组保存时固定管位和编号，后续重复请保持相同方向。至少三张配准成功时，只有半数或以上视图支持的点参与排名。点排名查看各图红度和名次。未匹配和已跳过的图不参与中位数，极差是最高与最低分之差。</p>
+  <p>可在参考色校准中选择任意组合。批量模式按管位追踪色块，缺失或颜色不一致的视图不参与中位数。请核对材料，换卡前先重置。逐管校准仅影响后续读数。两种模式各自保存本页数据，关闭前请分别导出。</p>
   <h3>拍照与取图</h3><p>点“拍照识别”，拍下培养皿并确认使用照片，即可查看排名。已有照片可点“选择图片”，电脑上也可将图片拖入页面。</p>
   <h3>多张同皿融合分析</h3><p>选择同一培养皿的 2–8 张完整照片，也可打开一张后点“添加同皿照片”。第一张是主图，其他照片按点位自动旋转配准。正角为顺时针。匹配不足或方向不明确的照片会跳过。</p>
   <p>点图中菌落或排名行查看各帧的独立名次。连拍按拍摄顺序编号，主图单独标明。“未匹配”表示本帧未检出该点或未能对应，“已跳过”表示整帧未能配准。CSV 同时保留各帧红度和排名，缺失时留空。每颗取匹配红度的中位数，分差为最高与最低分之差。匹配数包含主图，分母为所选总数。仅在主图检出的菌落保留原分。坐标、放大镜与 RGB 均来自主图。请选择同一场景，避免混入不同培养皿。</p>
