@@ -1,16 +1,16 @@
 <!doctype html>
 <html lang="zh-CN">
 <head>
-<meta id="assetVersion" content="cd4d8c507ebf">
+<meta id="assetVersion" content="d8270e4ed4f3">
 <meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
 <meta name="theme-color" content="#eff3f3"><title>LycoScope · 菌落筛选工作台</title>
 <link rel="manifest" href="./manifest.webmanifest">
 <link rel="icon" type="image/png" href="./icon-192.png">
 <link rel="apple-touch-icon" href="./icon-192.png">
-<link rel="stylesheet" href="./style.css?v=cd4d8c507ebf">
-<script src="./detector.js?v=cd4d8c507ebf" defer></script><script src="./fusion.js?v=cd4d8c507ebf" defer></script><script src="./demo.js?v=cd4d8c507ebf" defer></script><script src="./results.js?v=cd4d8c507ebf" defer></script><script src="./distribution.js?v=cd4d8c507ebf" defer></script><script src="./viewer.js?v=cd4d8c507ebf" defer></script><script src="./capture.js?v=cd4d8c507ebf" defer></script><script src="./session.js?v=cd4d8c507ebf" defer></script><script src="./app.js?v=cd4d8c507ebf" defer></script>
-<link rel="stylesheet" href="./ep.css?v=cd4d8c507ebf">
-<script src="./ep.js?v=cd4d8c507ebf" defer></script><script src="./ep-ui.js?v=cd4d8c507ebf" defer></script>
+<link rel="stylesheet" href="./style.css?v=d8270e4ed4f3">
+<script src="./detector.js?v=d8270e4ed4f3" defer></script><script src="./fusion.js?v=d8270e4ed4f3" defer></script><script src="./demo.js?v=d8270e4ed4f3" defer></script><script src="./results.js?v=d8270e4ed4f3" defer></script><script src="./distribution.js?v=d8270e4ed4f3" defer></script><script src="./viewer.js?v=d8270e4ed4f3" defer></script><script src="./capture.js?v=d8270e4ed4f3" defer></script><script src="./session.js?v=d8270e4ed4f3" defer></script><script src="./app.js?v=d8270e4ed4f3" defer></script>
+<link rel="stylesheet" href="./ep.css?v=d8270e4ed4f3">
+<script src="./ep.js?v=d8270e4ed4f3" defer></script><script src="./ep-ui.js?v=d8270e4ed4f3" defer></script>
 </head>
 <body>
 <header class="topbar"><div class="navwrap">
@@ -156,6 +156,10 @@
             <label>管号 <input id="epId" value="EP-001" maxlength="40" autocomplete="off"></label>
             <label>每管次数 <input id="epTarget" type="number" min="1" step="1" value="3" inputmode="numeric"></label>
           </div>
+          <div class="panelhead" id="epBatchSettings" hidden>
+            <label>预设管数 <input id="epExpected" type="number" min="1" step="1" placeholder="自动" inputmode="numeric" aria-label="事先预设总管数"></label>
+            <span id="epExpectedHint" class="epExpectedHint">留空按自动识别；填写后自动核对各图是否漏检或多检</span>
+          </div>
           <div class="panelhead" id="epViews" hidden>
             <select id="epView" aria-label="查看各角度与配准结果"></select>
             <button class="textbtn" id="epBadgeMode" aria-pressed="false">标：排名</button>
@@ -214,6 +218,19 @@
         </div>
       </section>
     </div>
+    <section class="panel" id="epGrouping" hidden>
+      <div class="epChartTools">
+        <label>重复统计 <select id="epGroupMode">
+          <option value="">分批保存重复</option>
+          <option value="row">同图 · 每行一个样品</option>
+          <option value="col">同图 · 每列一个样品</option>
+          <option value="block">同图 · 连续管位分组</option>
+          <option value="name">同图 · 相同编号合并</option>
+        </select></label>
+        <label id="epGroupSizeBox" hidden>每组管数 <input id="epGroupSize" type="number" min="1" step="1" value="3"></label>
+      </div>
+      <div class="epRepNote" id="epGroupPreview" aria-live="polite"></div>
+    </section>
     <figure id="epChartBox" class="panel" hidden aria-label="按摆放顺序红度柱状图">
       <figcaption class="epChartHead">
         <div><strong id="epChartTitle">按摆放顺序红度柱状图</strong><span id="epChartCal"></span></div>
@@ -289,7 +306,7 @@
       <div id="epRepPlot"></div>
       <div id="epRepKeyBar">
         <div id="epRepKey"></div>
-        <span class="epRepNameForm"><input id="epRepNameInput" maxlength="32" placeholder="重命名选中样本" aria-label="重命名选中样本"><button id="epRepNameApply" class="textbtn" type="button">改名</button><button id="epRepBatchName" class="btn" type="button">批量改编号</button></span>
+        <span id="epRepRename" class="epRepNameForm"><input id="epRepNameInput" maxlength="32" placeholder="重命名选中样本" aria-label="重命名选中样本"><button id="epRepNameApply" class="textbtn" type="button">改名</button><button id="epRepBatchName" class="btn" type="button">批量改编号</button></span>
       </div>
       <div id="epRepTableWrap">
         <div class="epRepLine epRepHead"><span>样本</span><span>均值 ± 误差</span><span>与对照差</span><span>检验结果</span><span>p / BH q</span><span>操作</span></div>

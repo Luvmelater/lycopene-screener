@@ -15,7 +15,7 @@
     const kept=pellets.filter(p=>!pruned.some(q=>Math.hypot(p.x-q.x,p.y-q.y)<=q.r));
     return kept.map((p,i)=>({...p,rank:i+1}));
   };
-  const repStoreKey='lycoscope.ep.replicates.v1';
+  const repStoreKey='lycoscope.ep.replicates.v1',expectedStoreKey='lycoscope.ep.expected.v1';
   const esc=s=>String(s??'').replace(/[&<>"]/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}[c]));
   const loadRepStorage=()=>{
     try{
@@ -25,6 +25,14 @@
     return {list:[],controlSeq:undefined,selectedSeq:null,labels:{},nextNum:1};
   };
   let single=singleState(),batch=batchState(),rep=loadRepStorage(),many=false,reference='',busy=false;
+  try{
+    const savedExpected=globalThis.localStorage?.getItem(expectedStoreKey);
+    if(savedExpected && Number.isSafeInteger(Number(savedExpected)) && Number(savedExpected)>=1)$('epExpected').value=String(Number(savedExpected));
+  }catch{}
+  const expectedCount=()=>{
+    const n=Number($('epExpected')?.value);
+    return Number.isSafeInteger(n) && n>=1?n:0;
+  };
   function saveRepStorage(){
     try{globalThis.localStorage?.setItem(repStoreKey,JSON.stringify({list:rep.list,controlSeq:rep.controlSeq,labels:rep.labels,nextNum:rep.nextNum}));}catch{}
   }
@@ -35,8 +43,12 @@
   const current=()=>many?batch.views[batch.index]:single.result;
   const reading=()=>single.result?.pellets[0];
   const visible=()=>!$('epWorkspace').hidden;
+  let groupMode='',groupSummary=null,groupState={controlSeq:null,selectedSeq:null},savedMethod;
+  const statsState=()=>groupMode?groupState:rep;
+  const tubeLabels=()=>groupMode?(batch.groupLabels??={...rep.labels}):rep.labels;
+  function resetGroupSelection(){groupState={controlSeq:null,selectedSeq:null};}
   const labelOf=seq=>{
-    const v=typeof rep.labels?.[seq]==='string'?rep.labels[seq].trim():'';
+    const v=typeof tubeLabels()?.[seq]==='string'?tubeLabels()[seq].trim():'';
     return v||'';
   };
   const displayTube=p=>{
@@ -44,10 +56,12 @@
     return name?name+' ('+p.id+')':p.id;
   };
   const currentSeqs=()=>{
+    if(groupMode)return batch.rows.map(p=>p.seq).sort((a,b)=>a-b);
     const setIds=new Set();
     for(const item of rep.list[0]?.items||[])setIds.add(item.seq);
     if(!setIds.size)for(const r of rep.list)for(const item of r.items||[])setIds.add(item.seq);
     for(const r of batch.rows||[])if(Number.isFinite(r.seq))setIds.add(r.seq);
+    if(!setIds.size && expectedCount()>0)for(let i=1;i<=expectedCount();i++)setIds.add(i);
     return Array.from(setIds).sort((a,b)=>a-b);
   };
   let labels=[];
@@ -56,15 +70,20 @@
     const pending=single.queue.pending.length,pts=activePoints(),cal=current()?.calibration?.patches;
     for(const id of ['epSingle','epBatch','epOpen','epShoot','epCamera','epClear','epUndo','epFinish',
       'epView','epRemove','epAutoRef','epWhite','epBlack','epRed','epReset','epShare','epCsv','epMissingOnly','epRefSingle','epBadgeMode','epPruneMode','epRestorePruned','epOrderMode','epLineMode','epChartBatchName',
-      'epSaveRep','epRepControl','epRepMethod','epRepAdjust','epRepErr','epRepCsv','epRepClear','epRepBatchName','epBatchNameClose','epBatchNameStart','epBatchNameDelim','epBatchNameFill','epBatchNameReset'])$(id).disabled=busy;
+      'epGroupMode','epGroupSize','epSaveRep','epRepControl','epRepMethod','epRepAdjust','epRepErr','epRepCsv','epRepClear','epRepBatchName','epBatchNameClose','epBatchNameStart','epBatchNameDelim','epBatchNameFill','epBatchNameReset'])$(id).disabled=busy;
     $('epBatchNameApply').disabled=busy || !$('epBatchNameInput').value.trim();
-    if(rep.list[0]?.layout){
+    $('epGrouping').hidden=!many;
+    $('epGroupSizeBox').hidden=groupMode!=='block';
+    $('epRepMethod').disabled=busy || !!groupMode;
+    $('epRepClear').hidden=$('epRepRename').hidden=!!groupMode;
+    if(!groupMode && rep.list[0]?.layout){
       $('epOrderMode').disabled=true;
       $('epOrderMode').value=rep.list[0].orderMode;
     }
-    $('epSaveRep').hidden=!many || !batch.rows.length;
+    $('epSaveRep').hidden=!!groupMode || !many || !batch.rows.length;
     set('epSaveRepLabel','保存为第 '+rep.nextNum+' 次重复');
     $('epRepCsv').disabled=$('epRepClear').disabled=busy || !rep.list.length;
+    if(groupMode)$('epRepCsv').disabled=busy || !groupSummary?.rows.length;
     $('epConfirm').disabled=busy || !reading() || !!reference;
     $('epId').disabled=$('epTarget').disabled=busy || !!pending;
     $('epFinish').disabled=busy || !pending;
@@ -75,6 +94,16 @@
     $('epViews').hidden=!many || !batch.views.length;
     $('epRestorePruned').hidden=!many || !(current()?.pruned?.length>0);
     $('epRefScope').hidden=!many || batch.views.length<2;
+    const expected=expectedCount();
+    $('epExpected').disabled=busy;
+    $('epBatchSettings').hidden=!many;
+    const expHint=expected<=0?'留空按自动识别；填写后自动核对各图是否漏检或多检':
+      !batch.views.length?'已预设 '+expected+' 管，上传照片后将自动核对':
+      batch.rows.length===expected?'✓ 已匹配预设 '+expected+' 管':
+      batch.rows.length<expected?'⚠ 预设 '+expected+' 管，当前融合 '+batch.rows.length+' 管（少 '+(expected-batch.rows.length)+' 管）':
+      '⚠ 预设 '+expected+' 管，当前融合 '+batch.rows.length+' 管（多 '+(batch.rows.length-expected)+' 管，可用「删误检点」）';
+    $('epExpectedHint').setAttribute('data-warn',String(many && expected>0 && batch.views.length>0 && batch.rows.length!==expected));
+    set('epExpectedHint',expHint);
     $('epSettings').hidden=$('epLive').hidden=$('epCamera').hidden=many;
     $('epBatchInfo').hidden=!many;
     $('epFile').multiple=many;
@@ -113,7 +142,8 @@
     $('epAim').hidden=!!frame || many;
     $('epPrompt').hidden=!!frame;
     if(!frame){
-      set('epPrompt',many?'拍摄整组管，或选择同一排列的多张照片':'将一支管的沉淀对准圆心');
+      const expected=many?expectedCount():0;
+      set('epPrompt',many?(expected?'已预设 '+expected+' 管，拍摄整组管或选择同一排列的多张照片':'拍摄整组管，或选择同一排列的多张照片'):'将一支管的沉淀对准圆心');
       return;
     }
     const {width:w,height:h}=frame,side=Math.min(w,h);
@@ -182,19 +212,21 @@
   }
 
   function ranking(){
-    const list=rows(),state=active(),total=many?batch.views.length:0;
+    const list=rows(),state=active(),total=many?batch.views.length:0,expected=many?expectedCount():0;
     const ordered=many && list.length?list.slice().sort((a,b)=>a.seq-b.seq):[];
     const missingList=total>1?list.filter(p=>p.views<total):[];
     if(!missingList.length)batch.missingOnly=false;
     const shown=(many && batch.missingOnly)?missingList:list;
     const chosen=shown.find(p=>p.id===state.selected)||shown[0]||list[0];
     state.selected=chosen?.id;
-    set('epCount',list.length+' 管');
-    $('epMissingBar').hidden=!(many && total>1);
-    if(many && total>1){
-      set('epMissingSummary',missingList.length?
-        '全匹配 '+(list.length-missingList.length)+' 管 · 缺图 '+missingList.length+' 管':
-        '全部 '+list.length+' 管均完整匹配');
+    set('epCount',(many && expected>0)?list.length+' / '+expected+' 管':list.length+' 管');
+    $('epMissingBar').hidden=!(many && (total>1 || (expected>0 && total>=1)));
+    if(many && (total>1 || (expected>0 && total>=1))){
+      const missPart=total>1?(missingList.length?'全匹配 '+(list.length-missingList.length)+' 管 · 缺图 '+missingList.length+' 管':'全部 '+list.length+' 管均完整匹配'):'';
+      const expPart=expected>0?(list.length===expected?'✓ 预设 '+expected+' 管已齐':
+        list.length<expected?'⚠ 预设 '+expected+' 管，实融 '+list.length+' 管（少 '+(expected-list.length)+' 管）':
+        '⚠ 预设 '+expected+' 管，实融 '+list.length+' 管（多 '+(list.length-expected)+' 管，请用「删误检点」）'):'';
+      set('epMissingSummary',[expPart,missPart].filter(Boolean).join(' · '));
       $('epMissingOnly').disabled=!missingList.length;
       $('epMissingOnly').textContent=missingList.length?'仅看缺图 ('+missingList.length+')':'仅看缺图';
       press('epMissingOnly',batch.missingOnly);
@@ -237,8 +269,9 @@
         const r=batch.registrations[i];
         const miss=r?.accepted && r.total>r.count?'（未匹配 '+(r.total-r.count)+' 管）':'';
         const cal=view.calWarning?'（'+view.calWarning+'）':r?.quarantined?'（低支持隔离 '+r.quarantined+' 管）':'';
-        const label=total===1?'图 1 · '+view.pellets.length+' 管'+cal:
-          '图 '+(i+1)+' · '+(r?.accepted?'检出 '+r.total+' / 匹配 '+r.count+' 管'+miss:'跳过 · '+r?.reason)+cal;
+        const diff=expected>0 && view.pellets.length!==expected?(view.pellets.length>expected?'（比预设多 '+(view.pellets.length-expected)+'）':'（比预设少 '+(expected-view.pellets.length)+'）'):'';
+        const label=total===1?'图 1 · '+view.pellets.length+' 管'+diff+cal:
+          '图 '+(i+1)+' · '+(r?.accepted?'检出 '+r.total+' / 匹配 '+r.count+' 管'+diff+miss:'跳过 · '+r?.reason)+cal;
         const option=line($('epView'),'option',label);option.value=String(i);
         return label;
       });
@@ -294,27 +327,41 @@
     return rawSummary;
   }
   function renderReplicates(){
+    groupSummary=null;
+    let hint='';
+    if(groupMode && many){
+      try{
+        groupSummary=ep.summarizeTubes(batch.rows,{mode:groupMode,size:Number($('epGroupSize').value),
+          labels:tubeLabels(),controlSeq:groupState.controlSeq});
+        hint='每管计一个点，多帧仅用于融合。编号跟随顺位，删点或换序后请核对分组，再选对照。'+
+          groupSummary.rows.map(r=>r.name+' (n='+r.n+') '+r.tubes.map(t=>'#'+t).join('、')).join(' · ');
+      }catch(error){hint=error.message;}
+      $('epRepCsv').disabled=busy || !groupSummary?.rows.length;
+    }
+    set('epGroupPreview',hint);
+    const state=statsState(),list=groupMode?(groupSummary?.replicates||[]):rep.list;
     const box=$('epRepBox');
-    if(!many || !rep.list.length){
+    if(!many || !list.length){
       box.hidden=true;$('epRepChips').textContent='';$('epRepPlot').innerHTML='';$('epRepKey').innerHTML='';$('epRepTable').textContent='';
       return;
     }
     box.hidden=false;
-    const summary=repSummary(),errMode=$('epRepErr').value||'sd',adjust=$('epRepAdjust').value||'bh',fmtP=p=>p==null?'—':p<.0001?'<0.0001':p.toFixed(4);
-    const errOf=r=>errMode==='sem'?(r.sem||0):(r.sd||0);
-    set('epRepTitle','多次重复散点柱状图（'+rep.list.length+' 组 · '+summary.rows.length+' 管）');
-    set('epRepSub',rep.list.length<2?'再保存 1 组即可做重复统计检验':
+    const summary=groupSummary||repSummary(),errMode=$('epRepErr').value||'sd',adjust=$('epRepAdjust').value||'bh',fmtP=p=>p==null?'—':p<.0001?'<0.0001':p.toFixed(4);
+    const errOf=r=>groupMode && r.n<2?null:errMode==='sem'?(r.sem||0):(r.sd||0);
+    set('epRepTitle',groupMode?'同图重复（'+summary.rows.length+' 个样品 · '+batch.rows.length+' 管）':'多次重复散点柱状图（'+list.length+' 组 · '+summary.rows.length+' 管）');
+    set('epRepSub',!groupMode && list.length<2?'再保存 1 组即可做重复统计检验':
       summary.controlSeq!=null?'已选 '+esc(summary.rows.find(r=>r.seq===summary.controlSeq)?.name||'#'+summary.controlSeq)+' 为对照（'+(summary.method==='paired'?'配对 t 检验':'Welch t 检验')+' · '+(adjust==='raw'?'原始 p':'BH 校正 q')+'）':'当前仅展示均值与离散点');
-    set('epRepNote',adjust==='raw'?'按首组管位配对，请保持摆放方向。当前不作多重校正，柱上星号与标红均依据原始 p < 0.05。':'按首组管位配对，请保持摆放方向。柱上依次为原始 p / BH q 星号，着色依据 BH q < 0.05。复核项见表格。');
+    const designNote=groupMode?'仅独立重复适用 Welch 检验。':'按首组管位配对，请保持摆放方向。';
+    set('epRepNote',designNote+(adjust==='raw'?'当前不作多重校正，柱上星号与标红均依据原始 p < 0.05。' :'柱上依次为原始 p / BH q 星号，着色依据 BH q < 0.05。复核项见表格。'));
     const chips=$('epRepChips');chips.textContent='';
-    rep.list.forEach((item,idx)=>{
+    if(!groupMode)list.forEach((item,idx)=>{
       const chip=document.createElement('span');chip.className='epRepChip';
       const dot=document.createElement('span');dot.textContent='●';dot.style.color=repDots[idx%repDots.length];
       const txt=document.createElement('span');txt.textContent=item.name+'（'+item.items.length+'管）'+(item.scaleWarning?' ⚠ 校准基准不同，请复核':'');
       const del=document.createElement('button');del.type='button';del.textContent='×';del.setAttribute('aria-label','移除'+item.name);
       del.onclick=()=>{
-        rep.list.splice(idx,1);saveRepStorage();
-        if(!rep.list.length && batch.views.length)commitBatch(batch.views,batch.index,batch.frame);
+        list.splice(idx,1);saveRepStorage();
+        if(!list.length && batch.views.length)commitBatch(batch.views,batch.index,batch.frame);
         else{controls();renderReplicates();}
       };
       chip.append(dot);chip.append(txt);chip.append(del);chips.append(chip);
@@ -325,7 +372,7 @@
     for(const r of summary.rows)addOpt(String(r.seq),r.name+(r.name==='#'+r.seq?'':'（#'+r.seq+'）')+' · 均值 '+score(r.mean));
     ctrlSel.value=summary.controlSeq!=null?String(summary.controlSeq):'';
     if(!summary.rows.length)return;
-    if(rep.selectedSeq==null || !summary.rows.some(r=>r.seq===rep.selectedSeq))rep.selectedSeq=summary.rows[0].seq;
+    if(state.selectedSeq==null || !summary.rows.some(r=>r.seq===state.selectedSeq))state.selectedSeq=summary.rows[0].seq;
     const left=38,right=28,top=34,bottom=30,minSlot=56;
     const vw=Math.max(560,summary.rows.length*minSlot+left+right),vh=230;
     const pw=vw-left-right,ph=vh-top-bottom,slot=pw/summary.rows.length,barW=Math.max(8,Math.min(28,slot*.68));
@@ -339,17 +386,17 @@
     ].filter(Boolean).join(' · ');
     const svgBars=summary.rows.map((r,i)=>{
       const cx=left+(i+.5)*slot,x=cx-barW/2,y=Number(yOf(r.mean||0)),h=Math.max(1,top+ph-y);
-      const err=errOf(r),eTop=Number(yOf((r.mean||0)+err)),eBot=Number(yOf(Math.max(0,(r.mean||0)-err)));
+      const err=errOf(r)??0,eTop=Number(yOf((r.mean||0)+err)),eBot=Number(yOf(Math.max(0,(r.mean||0)-err)));
       const sigVal=adjust==='raw'?r.p:r.q;
       const sigUp=!r.isControl && Number.isFinite(sigVal) && sigVal<.05 && r.diff>0;
       const sigAttr=sigUp?'up':'';
-      const tip=`${esc(r.name)} · 均值 ${score(r.mean)} ± ${score(err)}（n=${r.n}）${esc(significance(r))}`;
-      const bar=`<rect class="epRepBar" data-seq="${r.seq}" data-control="${r.isControl}" data-sig="${sigAttr}" data-selected="${r.seq===rep.selectedSeq}" x="${x.toFixed(1)}" y="${y.toFixed(1)}" width="${barW.toFixed(1)}" height="${h.toFixed(1)}"><title>${tip}</title></rect>`;
+      const tip=`${esc(r.name)} · 均值 ${score(r.mean)} ± ${score(errOf(r))}（n=${r.n}）${esc(significance(r))}`;
+      const bar=`<rect class="epRepBar" data-seq="${r.seq}" data-control="${r.isControl}" data-sig="${sigAttr}" data-selected="${r.seq===state.selectedSeq}" x="${x.toFixed(1)}" y="${y.toFixed(1)}" width="${barW.toFixed(1)}" height="${h.toFixed(1)}"><title>${tip}</title></rect>`;
       const whisker=r.n>=2?`<line class="epRepErr" x1="${cx.toFixed(1)}" x2="${cx.toFixed(1)}" y1="${eTop.toFixed(1)}" y2="${eBot.toFixed(1)}"/><line class="epRepErr" x1="${(cx-4).toFixed(1)}" x2="${(cx+4).toFixed(1)}" y1="${eTop.toFixed(1)}" y2="${eTop.toFixed(1)}"/><line class="epRepErr" x1="${(cx-4).toFixed(1)}" x2="${(cx+4).toFixed(1)}" y1="${eBot.toFixed(1)}" y2="${eBot.toFixed(1)}"/>`:'';
       const pts=r.scores.map((v,idx)=>Number.isFinite(v)?{v,idx}:null).filter(Boolean);
       const dots=pts.map((pt,k)=>{
         const dx=pts.length<=1?0:((k/(pts.length-1))-.5)*Math.min(barW*.68,12);
-        return `<circle class="epRepDot" data-seq="${r.seq}" cx="${(cx+dx).toFixed(1)}" cy="${yOf(pt.v)}" r="3.2" fill="${repDots[pt.idx%repDots.length]}"><title>${esc(rep.list[pt.idx].name)} · ${esc(r.name)}: ${score(pt.v)}</title></circle>`;
+        return `<circle class="epRepDot" data-seq="${r.seq}" cx="${(cx+dx).toFixed(1)}" cy="${yOf(pt.v)}" r="3.2" fill="${repDots[pt.idx%repDots.length]}"><title>${esc(list[pt.idx].name)} · ${esc(r.name)}: ${score(pt.v)}</title></circle>`;
       }).join('');
       const topDot=pts.length?Math.min(...pts.map(pt=>Number(yOf(pt.v)))):y;
       const topMark=Math.min(y,eTop,topDot)-6;
@@ -360,13 +407,13 @@
       return bar+whisker+dots+sigTxt+tick;
     }).join('');
     $('epRepPlot').innerHTML=`<svg viewBox="0 0 ${vw} ${vh}" width="${vw}" height="${vh}" role="img" aria-label="多次重复散点柱状图">${grid}${svgBars}<line class="epChartAxis" x1="${left}" x2="${left+pw}" y1="${top+ph}" y2="${top+ph}"/></svg>`;
-    const sel=summary.rows.find(r=>r.seq===rep.selectedSeq)||summary.rows[0];
-    const dotKey=rep.list.map((item,idx)=>`<span class="epKeyItem"><span style="color:${repDots[idx%repDots.length]}">●</span> ${esc(item.name)}</span>`).join(' ');
-    const selDetail=sel?`<span class="epKeyItem">选中 <b>${esc(sel.name)}</b>：${score(sel.mean)} ± ${score(errOf(sel))} ｜ 各次 [${sel.scores.map(score).join(', ')}] ｜ ${esc(significance(sel))}</span>`:'';
+    const sel=summary.rows.find(r=>r.seq===state.selectedSeq)||summary.rows[0];
+    const dotKey=list.map((item,idx)=>`<span class="epKeyItem"><span style="color:${repDots[idx%repDots.length]}">●</span> ${esc(item.name)}</span>`).join(' ');
+    const selDetail=sel?`<span class="epKeyItem">选中 <b>${esc(sel.name)}</b>：${score(sel.mean)} ± ${score(errOf(sel))} ｜ 各次 [${sel.scores.map(v=>v==null?"—":score(v)).join(', ')}] ｜ ${esc(significance(sel))}</span>`:'';
     $('epRepKey').innerHTML=`<span>${dotKey}</span><span>${selDetail}</span>`;
-    if(sel)$('epRepNameInput').value=rep.labels[sel.seq]||'';
+    if(sel && !groupMode)$('epRepNameInput').value=rep.labels[sel.seq]||'';
     $('epRepNameApply').onclick=()=>{
-      if(!sel)return;
+      if(groupMode || !sel)return;
       const v=$('epRepNameInput').value.trim();
       if(v)rep.labels[sel.seq]=v;else delete rep.labels[sel.seq];
       saveRepStorage();renderReplicates();
@@ -375,11 +422,11 @@
     for(const r of summary.rows){
       const rowEl=document.createElement('div');
       rowEl.className='epRepLine epRepRow';
-      rowEl.setAttribute('aria-pressed',r.seq===rep.selectedSeq);
+      rowEl.setAttribute('aria-pressed',r.seq===state.selectedSeq);
       if(r.isControl)rowEl.dataset.control='true';
-      rowEl.onclick=e=>{if(e.target?.className!=='epCtrlBtn'){rep.selectedSeq=r.seq;renderReplicates();}};
+      rowEl.onclick=e=>{if(e.target?.className!=='epCtrlBtn'){state.selectedSeq=r.seq;renderReplicates();}};
       const addSpan=(text,cls,attr)=>{const s=document.createElement('span');if(cls)s.className=cls;if(attr)s.setAttribute(attr[0],attr[1]);s.textContent=text;rowEl.append(s);return s;};
-      addSpan(r.name+(r.name==='#'+r.seq?'':' (#'+r.seq+')'));
+      addSpan(groupMode?r.name+" · n="+r.n:r.name+(r.name==='#'+r.seq?'':' (#'+r.seq+')'));
       addSpan(score(r.mean)+' ± '+score(errOf(r)));
       addSpan(r.diff==null?'—':(r.diff>=0?'+':'')+r.diff.toFixed(2));
       addSpan(significance(r)||'—');
@@ -389,7 +436,7 @@
       const op=document.createElement('span');
       const btn=document.createElement('button');btn.type='button';btn.className='epCtrlBtn';
       btn.textContent=r.isControl?'当前对照':'设为对照';
-      btn.onclick=e=>{e.stopPropagation?.();rep.controlSeq=r.seq;rep.selectedSeq=r.seq;saveRepStorage();renderReplicates();};
+      btn.onclick=e=>{e.stopPropagation?.();state.controlSeq=r.seq;state.selectedSeq=r.seq;if(!groupMode)saveRepStorage();renderReplicates();};
       op.append(btn);rowEl.append(op);tbody.append(rowEl);
     }
   }
@@ -475,6 +522,13 @@
     notice('已恢复当前照片全部自动检出点。');
     commitBatch(views,idx,frame);
   });
+  const onExpectedChange=()=>{
+    const n=expectedCount();
+    try{if(n>0)globalThis.localStorage?.setItem(expectedStoreKey,String(n));else globalThis.localStorage?.removeItem?.(expectedStoreKey);}catch{}
+    if(many && batch.views.length){notice('');commitBatch(batch.views,batch.index,batch.frame);}
+    else render();
+  };
+  $('epExpected').oninput=$('epExpected').onchange=onExpectedChange;
   $('epOrderMode').onchange=()=>{
     if(many && batch.views.length){batch.selected=null;commitBatch(batch.views,batch.index,batch.frame);}
     else ranking();
@@ -485,10 +539,23 @@
     if(!id)return;
     batch.selected=id;ranking();draw();
   };
+  $('epGroupMode').onchange=()=>{
+    const next=$('epGroupMode').value;
+    $('epBatchNameBox').hidden=true;
+    if(!groupMode)savedMethod=$('epRepMethod').value;
+    groupMode=next;
+    $('epRepMethod').value=next?'welch':savedMethod;
+    if(!next && rep.list[0]?.layout)$('epOrderMode').value=rep.list[0].orderMode;
+    resetGroupSelection();notice('');
+    if(batch.views.length)commitBatch(batch.views,batch.index,batch.frame);
+    else render();
+  };
+  $('epGroupSize').oninput=()=>{resetGroupSelection();renderReplicates();};
   $('epRepControl').onchange=()=>{
     const v=$('epRepControl').value;
-    rep.controlSeq=v===''?null:Number(v);
-    saveRepStorage();renderReplicates();
+    statsState().controlSeq=v===''?null:Number(v);
+    if(!groupMode)saveRepStorage();
+    renderReplicates();
   };
   $('epRepMethod').onchange=renderReplicates;
   $('epRepAdjust').onchange=renderReplicates;
@@ -496,7 +563,7 @@
   $('epRepPlot').onclick=event=>{
     const seq=event.target?.dataset?.seq||event.target?.getAttribute?.('data-seq');
     if(!seq)return;
-    rep.selectedSeq=Number(seq);renderReplicates();
+    statsState().selectedSeq=Number(seq);renderReplicates();
   };
   $('epChartBatchName').onclick=openBatchRename;
   $('epRepBatchName').onclick=openBatchRename;
@@ -512,7 +579,8 @@
     renderBatchRename();
   };
   $('epBatchNameReset').onclick=()=>{
-    rep.labels={};saveRepStorage();
+    if(groupMode){batch.groupLabels={};resetGroupSelection();}
+    else{rep.labels={};saveRepStorage();}
     $('epBatchNameInput').value='';
     notice('已清除全部自定义编号，恢复默认 #1–#'+(currentSeqs().slice(-1)[0]||1)+'。');
     render();
@@ -524,8 +592,8 @@
       startSeq:$('epBatchNameStart').value
     });
     if(!parsed.assignments.length)return;
-    for(const {seq,name} of parsed.assignments)rep.labels[seq]=name;
-    saveRepStorage();
+    for(const {seq,name} of parsed.assignments)tubeLabels()[seq]=name;
+    if(groupMode)resetGroupSelection();else saveRepStorage();
     $('epBatchNameBox').hidden=true;
     notice('已按「'+parsed.delimiterLabel+'」批量修改 '+parsed.assignments.length+' 个编号。');
     render();
@@ -591,8 +659,10 @@
     return ep.detect(frame,pts);
   }
   function commitBatch(views,index,frame,points=batch.points){
-    batch={...batch,views,index,points,frame,...ep.fuse(views,{peer:true,orderMode:$('epOrderMode').value||'row'})};
-    const layout=rep.list[0]?.layout;
+    const expected=expectedCount();
+    batch={...batch,views,index,points,frame,...ep.fuse(views,{peer:true,orderMode:$('epOrderMode').value||'row',expectedCount:expected})};
+    if(groupMode)resetGroupSelection();
+    const layout=!groupMode && rep.list[0]?.layout;
     const before=batch.rows.length;
     if(layout && before){
       const aligned=ep.alignReplicate(layout,batch.rows);
@@ -609,6 +679,18 @@
     if(layout && batch.rows.length && (layout.length!==batch.rows.length || before!==batch.rows.length)){
       notice([...(warns.length?['未纳入统计：'+warns.join('；')]:[]),
         '按首组管位匹配 '+batch.rows.length+'/'+layout.length+'，隔离额外点 '+(before-batch.rows.length)+' 个'].join('。'));
+    }else if(expected>0 && batch.rows.length && !warns.length){
+      const offViews=views.map((v,i)=>{
+        if(!batch.registrations[i]?.accepted && views.length>1)return null;
+        const d=v.pellets.length-expected;
+        return d===0?null:'图'+(i+1)+(d>0?'多'+d:'少'+(-d));
+      }).filter(Boolean);
+      if(batch.rows.length!==expected){
+        const diff=batch.rows.length-expected;
+        notice('预设 '+expected+' 管：当前融合 '+batch.rows.length+' 管（'+(diff>0?'多 '+diff+' 管，可用「删误检点」移除多余点':'少 '+(-diff)+' 管，请核对漏检')+'）'+(offViews.length?' · '+offViews.join('、'):'')+'。');
+      }else if(offViews.length){
+        notice('已按预设融齐 '+expected+' 管（其中 '+offViews.join('、')+'）。');
+      }
     }
     render();
   }
@@ -829,7 +911,7 @@
     notice('已撤销 '+last.id+' 的末次采集，请重新测量。');render();
   };
   $('epSaveRep').onclick=()=>{
-    if(busy || !many || !batch.rows.length)return;
+    if(groupMode || busy || !many || !batch.rows.length)return;
     const ordered=batch.rows.slice().sort((a,b)=>a.seq-b.seq);
     if(rep.list.length && !rep.list[0].layout){
       notice('旧重复缺少坐标，请先导出并清空旧组，再建立管位模板。');return;
@@ -854,13 +936,13 @@
     render();
   };
   $('epRepClear').onclick=()=>{
-    if(!rep.list.length || !window.confirm('清空所有已保存的重复组数据？请确认已导出重复 CSV。'))return;
+    if(groupMode || !rep.list.length || !window.confirm('清空所有已保存的重复组数据？请确认已导出重复 CSV。'))return;
     rep={list:[],controlSeq:undefined,selectedSeq:null,labels:{},nextNum:1};
     saveRepStorage();
     if(batch.views.length)commitBatch(batch.views,batch.index,batch.frame);
     else render();
   };
-  $('epRepCsv').onclick=()=>{if(rep.list.length)save(new Blob([ep.replicateCsv(repSummary())],{type:'text/csv;charset=utf-8'}),'csv','LycoScope-EP-replicates-');};
+  $('epRepCsv').onclick=()=>{if(groupMode?groupSummary:rep.list.length)save(new Blob([ep.replicateCsv(groupSummary||repSummary())],{type:'text/csv;charset=utf-8'}),'csv','LycoScope-EP-replicates-');};
   $('epClear').onclick=()=>{
     if(!window.confirm('清空当前模式的图片和读数？请确认已导出。'))return;
     stop();reference='';notice('');
@@ -873,10 +955,10 @@
     a.href=url;a.download=(prefix||'LycoScope-EP-'+(many?'batch-':'single-'))+Date.now()+'.'+ext;
     document.body.append(a);a.click();a.remove();setTimeout(()=>URL.revokeObjectURL(url),30000);
   }
-  $('epCsv').onclick=()=>save(new Blob([ep.csv(rows(),many?rep.labels:undefined)],{type:'text/csv;charset=utf-8'}),'csv');
+  $('epCsv').onclick=()=>save(new Blob([ep.csv(rows(),many?tubeLabels():undefined)],{type:'text/csv;charset=utf-8'}),'csv');
   $('epShare').onclick=()=>run(async()=>{
     const blob=ep.bundle({rows:rows(),views:many?batch.views:undefined,
-      registrations:many?batch.registrations:undefined,replicates:many?rep.list:undefined,labels:many?rep.labels:undefined,version:$('assetVersion').content});
+      registrations:many?batch.registrations:undefined,grouped:many?groupSummary:null,replicates:many&&!groupMode?rep.list:undefined,labels:many?tubeLabels():undefined,version:$('assetVersion').content});
     const result=await session.share(blob,navigator,save);
     set('epShareState',{download:'已请求下载 ZIP，可从下载目录转发到微信。',shared:'已交给系统分享。',cancelled:'已取消，记录仍保留在本页。'}[result]);
   });

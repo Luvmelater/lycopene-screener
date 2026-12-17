@@ -10,7 +10,11 @@
 .epSources,.epActions{gap:8px}
 #epWorkspace label{display:flex;align-items:center;white-space:nowrap}
 #epWorkspace input{background:var(--soft);border:1px solid var(--border);border-radius:8px;margin-left:8px;height:44px;padding:0 8px;font-size:1rem}
-#epId{width:9em}#epTarget{width:5em}
+#epId{width:9em}#epTarget{width:5em}#epExpected{width:5.5em}
+#epBatchSettings{gap:10px;flex-wrap:wrap}
+#epBatchSettings[hidden]{display:none}
+.epExpectedHint{font-size:.8125rem;color:var(--muted)}
+.epExpectedHint[data-warn=true]{color:var(--warn);font-weight:600}
 #epStatus{background:var(--warm);color:var(--warn);padding:9px 14px;border-radius:9px;margin-bottom:10px;overflow-wrap:anywhere}
 .epStage{background:var(--stage);color:var(--stageInk);text-align:center;position:relative}
 #epCanvas{display:block;width:auto;height:auto;max-width:100%;max-height:57vh;margin:auto;cursor:crosshair}
@@ -155,3 +159,9 @@
 #epBatchNamePreview{flex:1;min-width:220px;font-size:.8125rem;color:var(--muted);line-height:1.5}
 #epBatchNamePreview[data-warn=true]{color:var(--warn)}
 .epBatchNameActions{display:flex;align-items:center;gap:8px;flex-wrap:wrap}
+#epGrouping{margin-top:16px;padding:14px}
+#epGrouping .epChartTools{justify-content:flex-start}
+#epGroupSize{width:5em}
+#epGroupPreview{max-height:8em;overflow:auto;overflow-wrap:anywhere}
+#epGroupPreview:not(:empty){margin-top:8px}
+#epRepRename[hidden]{display:none}

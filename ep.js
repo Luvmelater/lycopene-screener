@@ -330,8 +330,8 @@
     if(!Number.isFinite(w) || Math.abs(w)<1e-6)return {x:p.x,y:p.y};
     return {x:((m[0]*u+m[1]*v+m[2])/w)*dstStats.scale+dstStats.cx,y:((m[3]*u+m[4]*v+m[5])/w)*dstStats.scale+dstStats.cy};
   }
-  function chooseAnchor(views){
-    const medLen=views.length?median(views.map(v=>v.pellets.length)):0;
+  function chooseAnchor(views,expectedCount=0){
+    const target=Number.isSafeInteger(expectedCount) && expectedCount>0?expectedCount:(views.length?median(views.map(v=>v.pellets.length)):0);
     let bestIdx=0,bestKey=[-1,-Infinity,-1,-Infinity];
     for(let i=0;i<views.length;i++){
       const pi=views[i].pellets;
@@ -340,14 +340,14 @@
         if(i!==j && views[j].pellets.length>=6 && fusion.register({colonies:pi},{colonies:views[j].pellets}).accepted)regSum++;
       }
       const glare=pi.length?median(pi.map(p=>p.glare||0)):1;
-      const key=[regSum,-Math.abs(pi.length-medLen),pi.length,-glare];
+      const key=[regSum,-Math.abs(pi.length-target),pi.length,-glare];
       if(key.some((v,k)=>v!==bestKey[k] && v>bestKey[k] && key.slice(0,k).every((x,m)=>x===bestKey[m]))){
         bestIdx=i;bestKey=key;
       }
     }
     return bestIdx;
   }
-  function fusePeer(views,orderMode='row'){
+  function fusePeer(views,orderMode='row',expectedCount=0){
     if(!views.length)return {rows:[],registrations:[],anchorIndex:-1};
     // Preserve original view indices even when a calibration failed.
     const patches=v=>v.calibration?.patches||{};
@@ -359,7 +359,7 @@
     }));
     const excluded={accepted:false,count:0,reason:'色卡缺失或基准不一致，未纳入统计'};
     if(!eligible.length)return {rows:[],anchorIndex:-1,registrations:views.map(()=>excluded)};
-    const anchorIdx=eligible[chooseAnchor(eligible.map(i=>views[i]))],anchor=views[anchorIdx];
+    const anchorIdx=eligible[chooseAnchor(eligible.map(i=>views[i]),expectedCount)],anchor=views[anchorIdx];
     const empty=()=>views.map(()=>null);
     const rows=anchor.pellets.map(p=>({...p,viewScores:empty(),viewWarnings:empty(),viewRanks:empty()}));
     rows.forEach((r,idx)=>{
@@ -436,7 +436,7 @@
     return {rows:rank(ordered),registrations,anchorIndex:anchorIdx,quarantined};
   }
   function fuse(views,options={}){
-    if(options?.peer)return fusePeer(views,options.orderMode||'row');
+    if(options?.peer)return fusePeer(views,options.orderMode||'row',options.expectedCount||0);
     const [first,...others]=views;
     if(!first)return {rows:[],registrations:[]};
     const rows=first.pellets.map(p=>({...p,viewScores:[p.score,...others.map(()=>null)],
@@ -766,17 +766,44 @@
     const maxTop=rows.reduce((m,r)=>Math.max(m,Number.isFinite(r.mean)?r.mean+(r.sd||0):0,...r.valid),0);
     return {replicates:reps,rows,controlSeq:ctrl?ctrl.seq:null,method,maxTop};
   }
+  // Transpose physical tubes into replicate columns only after view fusion.
+  function summarizeTubes(rows,{mode,size,labels={},controlSeq=null}={}){
+    if(mode==='block' && (!Number.isSafeInteger(size)||size<1))throw Error('每组管数须为正整数');
+    const groups=new Map(),columns=[],names={};
+    for(const [i,p] of [...rows].sort((a,b)=>a.seq-b.seq).entries()){
+      const name=mode==='row'?'第 '+p.gridRow+' 行':mode==='col'?'第 '+p.gridCol+' 列':
+        mode==='block'?'样品 '+(1+Math.floor(i/size)):String(labels[p.seq]||'').trim();
+      if(!name)throw Error('请用「批量改编号」为每管命名，例如 WT,WT,A,A。缺少 #'+p.seq);
+      if(!groups.has(name))groups.set(name,{seq:groups.size+1,tubes:[]});
+      const {seq,tubes}=groups.get(name),k=tubes.length;
+      names[seq]=name;
+      tubes.push(p.seq);
+      if(!columns[k])columns[k]={name:'组内第 '+(k+1)+' 管',items:[]};
+      columns[k].items.push({seq,score:p.score,tubeSeq:p.seq});
+    }
+    const result=summarizeReplicates(columns,{labels:names,controlSeq});
+    const ctrl=result.rows.find(r=>r.isControl);
+    for(const row of result.rows){
+      if(row.n<2)row.sd=row.sem=null;
+      row.tubes=groups.get(row.name).tubes;
+      if(ctrl && !row.isControl && Math.min(ctrl.n,row.n)<2)row.diagnostic='每组至少需要两管';
+    }
+    return {...result,groupMode:mode};
+  }
   function replicateCsv(summary){
     const reps=summary?.replicates||[],rows=summary?.rows||[],method=summary?.method==='paired'?'配对t检验':'Welch t检验';
     const header=['顺位','名称','行','列','均值','中位数','标准差SD','标准误SEM','重复次数','检验方法','对照顺位','均值差','t值','自由度','p值','q值(BH)','原始p显著性','BH q显著性','有效配对数','检验诊断'];
+    if(summary.groupMode){
+      header[0]='样品序号';header[2]='分组方式';header[3]='管位顺序';
+    }
     for(const rep of reps)header.push(rep.name);
     const lines=rows.map(r=>[
-      r.seq,safeCellId(r.name),r.gridRow,r.gridCol,r.mean,r.median,r.sd,r.sem,r.n,
+      r.seq,safeCellId(r.name),summary.groupMode??r.gridRow,r.tubes?.join(" / ")??r.gridCol,r.mean,r.median,r.sd,r.sem,r.n,
       summary.controlSeq!=null?method:'',summary.controlSeq,r.diff,r.t,r.df,r.p,r.q,r.stars,r.qStars,r.pairs,r.diagnostic,...r.scores
     ]);
     return '\uFEFF'+[header,...lines].map(csvLine).join('\r\n');
   }
-  function bundle({rows,views,registrations,replicates,labels,version}){
+  function bundle({rows,views,registrations,replicates,labels,version,grouped}){
     const entries=[];
     function record({raw,...item}){
       const file='ep-'+String(entries.length+1).padStart(4,'0')+'.png';
@@ -787,13 +814,15 @@
       exportedAt:new Date().toISOString(),registrations,frames:views?.map(record),
       replicates:replicates?.length?replicates:undefined,labels:labels&&Object.keys(labels).length?labels:undefined,
       tubes:rows.map(({readings,...r})=>({...r,readings:readings?.map(record)}))};
-    for(const [name,text] of [['report.csv',csv(rows,labels)],['diagnostics.json',JSON.stringify(report)]]){
+    const files=[['report.csv',csv(rows,labels)],['diagnostics.json',JSON.stringify(report)]];
+    if(grouped)files.push(['groups.csv',replicateCsv(grouped)]);
+    for(const [name,text] of files){
       const bytes=new TextEncoder().encode(text);
       entries.push({name,blob:new Blob([bytes]),crc:session.crc32(bytes)});
     }
     return session.zip(entries);
   }
-  const api={sameMaterial,blackMax,alignReplicate,detect,calibrate,measure,fuse,queue,csv,bundle,syncPatches,autoPatches,missingViews,spatialOrder,chartStats,summarizeReplicates,replicateCsv,detectLabelDelimiter,parseBatchLabels};
+  const api={sameMaterial,blackMax,alignReplicate,detect,calibrate,measure,fuse,queue,csv,bundle,syncPatches,autoPatches,missingViews,spatialOrder,chartStats,summarizeTubes,summarizeReplicates,replicateCsv,detectLabelDelimiter,parseBatchLabels};
   if(node)module.exports=api;
   else globalThis.EPTubes=api;
 })();
