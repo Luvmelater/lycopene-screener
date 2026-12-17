@@ -41,7 +41,7 @@
     const pending=single.queue.pending.length,pts=activePoints(),cal=current()?.calibration?.patches;
     for(const id of ['epSingle','epBatch','epOpen','epShoot','epCamera','epClear','epUndo','epFinish',
       'epView','epRemove','epAutoRef','epWhite','epBlack','epRed','epReset','epShare','epCsv','epMissingOnly','epRefSingle','epBadgeMode','epPruneMode','epRestorePruned','epOrderMode','epLineMode',
-      'epSaveRep','epRepControl','epRepMethod','epRepErr','epRepCsv','epRepClear'])$(id).disabled=busy;
+      'epSaveRep','epRepControl','epRepMethod','epRepAdjust','epRepErr','epRepCsv','epRepClear'])$(id).disabled=busy;
     if(rep.list[0]?.layout){
       $('epOrderMode').disabled=true;
       $('epOrderMode').value=rep.list[0].orderMode;
@@ -283,11 +283,12 @@
       return;
     }
     box.hidden=false;
-    const summary=repSummary(),errMode=$('epRepErr').value||'sd',fmtP=p=>p==null?'—':p<.0001?'<0.0001':p.toFixed(4);
+    const summary=repSummary(),errMode=$('epRepErr').value||'sd',adjust=$('epRepAdjust').value||'bh',fmtP=p=>p==null?'—':p<.0001?'<0.0001':p.toFixed(4);
     const errOf=r=>errMode==='sem'?(r.sem||0):(r.sd||0);
     set('epRepTitle','多次重复散点柱状图（'+rep.list.length+' 组 · '+summary.rows.length+' 管）');
     set('epRepSub',rep.list.length<2?'再保存 1 组即可做重复统计检验':
-      summary.controlSeq!=null?'已选 '+esc(summary.rows.find(r=>r.seq===summary.controlSeq)?.name||'#'+summary.controlSeq)+' 为对照（'+(summary.method==='paired'?'配对 t 检验':'Welch t 检验')+'）':'当前仅展示均值与离散点');
+      summary.controlSeq!=null?'已选 '+esc(summary.rows.find(r=>r.seq===summary.controlSeq)?.name||'#'+summary.controlSeq)+' 为对照（'+(summary.method==='paired'?'配对 t 检验':'Welch t 检验')+' · '+(adjust==='raw'?'原始 p':'BH 校正 q')+'）':'当前仅展示均值与离散点');
+    set('epRepNote',adjust==='raw'?'按首组管位配对，请保持摆放方向。当前不作多重校正，柱上星号与标红均依据原始 p < 0.05。':'按首组管位配对，请保持摆放方向。柱上依次为原始 p / BH q 星号，着色依据 BH q < 0.05。复核项见表格。');
     const chips=$('epRepChips');chips.textContent='';
     rep.list.forEach((item,idx)=>{
       const chip=document.createElement('span');chip.className='epRepChip';
@@ -322,7 +323,8 @@
     const svgBars=summary.rows.map((r,i)=>{
       const cx=left+(i+.5)*slot,x=cx-barW/2,y=Number(yOf(r.mean||0)),h=Math.max(1,top+ph-y);
       const err=errOf(r),eTop=Number(yOf((r.mean||0)+err)),eBot=Number(yOf(Math.max(0,(r.mean||0)-err)));
-      const sigUp=!r.isControl && Number.isFinite(r.q) && r.q<.05 && r.diff>0;
+      const sigVal=adjust==='raw'?r.p:r.q;
+      const sigUp=!r.isControl && Number.isFinite(sigVal) && sigVal<.05 && r.diff>0;
       const sigAttr=sigUp?'up':'';
       const tip=`${esc(r.name)} · 均值 ${score(r.mean)} ± ${score(err)}（n=${r.n}）${esc(significance(r))}`;
       const bar=`<rect class="epRepBar" data-seq="${r.seq}" data-control="${r.isControl}" data-sig="${sigAttr}" data-selected="${r.seq===rep.selectedSeq}" x="${x.toFixed(1)}" y="${y.toFixed(1)}" width="${barW.toFixed(1)}" height="${h.toFixed(1)}"><title>${tip}</title></rect>`;
@@ -334,8 +336,8 @@
       }).join('');
       const topDot=pts.length?Math.min(...pts.map(pt=>Number(yOf(pt.v)))):y;
       const topMark=Math.min(y,eTop,topDot)-6;
-      const level=r.isControl?'ctrl':(Number.isFinite(r.q) && r.q<.05?'sig':'');
-      const mark=r.diagnostic?'复核':r.p!=null?r.stars+'/'+r.qStars:r.stars;
+      const level=r.isControl?'ctrl':(Number.isFinite(sigVal) && sigVal<.05?'sig':'');
+      const mark=r.diagnostic?'复核':adjust==='raw'?r.stars:r.p!=null?r.stars+'/'+r.qStars:r.stars;
       const sigTxt=mark!=='—'?`<text class="epRepSig" data-level="${level}" x="${cx.toFixed(1)}" y="${Math.max(12,topMark).toFixed(1)}" text-anchor="middle">${esc(mark)}</text>`:'';
       const tick=`<text class="epChartLabel epChartSeq" x="${cx.toFixed(1)}" y="${vh-8}" text-anchor="middle">${esc(r.name)}</text>`;
       return bar+whisker+dots+sigTxt+tick;
@@ -364,7 +366,9 @@
       addSpan(score(r.mean)+' ± '+score(errOf(r)));
       addSpan(r.diff==null?'—':(r.diff>=0?'+':'')+r.diff.toFixed(2));
       addSpan(significance(r)||'—');
-      addSpan(r.isControl?'对照':r.stars+' / '+r.qStars,'epSigTag',Number.isFinite(r.q) && r.q<.05?['data-level','sig']:null);
+      const sigCell=r.isControl?'对照':adjust==='raw'?r.stars:r.stars+' / '+r.qStars;
+      const sigHit=Number.isFinite(adjust==='raw'?r.p:r.q) && (adjust==='raw'?r.p:r.q)<.05;
+      addSpan(sigCell,'epSigTag',sigHit?['data-level','sig']:null);
       const op=document.createElement('span');
       const btn=document.createElement('button');btn.type='button';btn.className='epCtrlBtn';
       btn.textContent=r.isControl?'当前对照':'设为对照';
@@ -437,6 +441,7 @@
     saveRepStorage();renderReplicates();
   };
   $('epRepMethod').onchange=renderReplicates;
+  $('epRepAdjust').onchange=renderReplicates;
   $('epRepErr').onchange=renderReplicates;
   $('epRepPlot').onclick=event=>{
     const seq=event.target?.dataset?.seq||event.target?.getAttribute?.('data-seq');

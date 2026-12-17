@@ -1,16 +1,16 @@
 <!doctype html>
 <html lang="zh-CN">
 <head>
-<meta id="assetVersion" content="9de8ce5f91f8">
+<meta id="assetVersion" content="f0dddc576232">
 <meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
 <meta name="theme-color" content="#eff3f3"><title>LycoScope · 菌落筛选工作台</title>
 <link rel="manifest" href="./manifest.webmanifest">
 <link rel="icon" type="image/png" href="./icon-192.png">
 <link rel="apple-touch-icon" href="./icon-192.png">
-<link rel="stylesheet" href="./style.css?v=9de8ce5f91f8">
-<script src="./detector.js?v=9de8ce5f91f8" defer></script><script src="./fusion.js?v=9de8ce5f91f8" defer></script><script src="./demo.js?v=9de8ce5f91f8" defer></script><script src="./results.js?v=9de8ce5f91f8" defer></script><script src="./distribution.js?v=9de8ce5f91f8" defer></script><script src="./viewer.js?v=9de8ce5f91f8" defer></script><script src="./capture.js?v=9de8ce5f91f8" defer></script><script src="./session.js?v=9de8ce5f91f8" defer></script><script src="./app.js?v=9de8ce5f91f8" defer></script>
-<link rel="stylesheet" href="./ep.css?v=9de8ce5f91f8">
-<script src="./ep.js?v=9de8ce5f91f8" defer></script><script src="./ep-ui.js?v=9de8ce5f91f8" defer></script>
+<link rel="stylesheet" href="./style.css?v=f0dddc576232">
+<script src="./detector.js?v=f0dddc576232" defer></script><script src="./fusion.js?v=f0dddc576232" defer></script><script src="./demo.js?v=f0dddc576232" defer></script><script src="./results.js?v=f0dddc576232" defer></script><script src="./distribution.js?v=f0dddc576232" defer></script><script src="./viewer.js?v=f0dddc576232" defer></script><script src="./capture.js?v=f0dddc576232" defer></script><script src="./session.js?v=f0dddc576232" defer></script><script src="./app.js?v=f0dddc576232" defer></script>
+<link rel="stylesheet" href="./ep.css?v=f0dddc576232">
+<script src="./ep.js?v=f0dddc576232" defer></script><script src="./ep-ui.js?v=f0dddc576232" defer></script>
 </head>
 <body>
 <header class="topbar"><div class="navwrap">
@@ -241,6 +241,10 @@
             <option value="welch" selected>Welch t 检验</option>
             <option value="paired">配对 t 检验</option>
           </select>
+          <select id="epRepAdjust" aria-label="多重比较校正">
+            <option value="bh" selected>BH 多重校正 (q)</option>
+            <option value="raw">不校正（原始 p）</option>
+          </select>
           <select id="epRepErr" aria-label="误差棒类型">
             <option value="sd" selected>均值 ± SD</option>
             <option value="sem">均值 ± SEM</option>
@@ -250,7 +254,7 @@
         </div>
       </figcaption>
       <div id="epRepChips"></div>
-      <p class="epRepNote">按首组管位配对，请保持摆放方向。柱上依次为原始 p / BH q 星号，着色依据 BH q &lt; 0.05。复核项见表格。</p>
+      <p class="epRepNote" id="epRepNote">按首组管位配对，请保持摆放方向。柱上依次为原始 p / BH q 星号，着色依据 BH q &lt; 0.05。复核项见表格。</p>
       <div id="epRepPlot"></div>
       <div id="epRepKeyBar">
         <div id="epRepKey"></div>
