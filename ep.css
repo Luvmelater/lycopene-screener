@@ -12,7 +12,7 @@
 #epWorkspace input{background:var(--soft);border:1px solid var(--border);border-radius:8px;margin-left:8px;height:44px;padding:0 8px;font-size:1rem}
 #epId{width:9em}#epTarget{width:5em}#epExpected{width:5.5em}
 #epBatchSettings{gap:10px;flex-wrap:wrap}
-#epBatchSettings[hidden]{display:none}
+#epBatchSettings[hidden],#epReview[hidden]{display:none}
 .epExpectedHint{font-size:.8125rem;color:var(--muted)}
 .epExpectedHint[data-warn=true]{color:var(--warn);font-weight:600}
 #epStatus{background:var(--warm);color:var(--warn);padding:9px 14px;border-radius:9px;margin-bottom:10px;overflow-wrap:anywhere}

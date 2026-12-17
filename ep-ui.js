@@ -9,7 +9,7 @@
   const press=(id,value)=>$(id).setAttribute('aria-pressed',value);
   const notice=text=>{set('epStatus',text);$('epStatus').hidden=!text;};
   const singleState=()=>({points:{},frame:null,result:null,selected:null,queue:ep.queue()});
-  const batchState=()=>({points:{},frame:null,selected:null,views:[],index:0,overlay:true,missingOnly:false,badgeSeq:false,pruneMode:false,...ep.fuse([],{peer:true})});
+  const batchState=()=>({points:{},frame:null,selected:null,views:[],index:0,overlay:true,missingOnly:false,badgeSeq:false,pruneMode:false,review:false,...ep.fuse([],{peer:true})});
   const applyPruned=(pellets,pruned)=>{
     if(!pruned?.length)return pellets;
     const kept=pellets.filter(p=>!pruned.some(q=>Math.hypot(p.x-q.x,p.y-q.y)<=q.r));
@@ -94,15 +94,19 @@
     $('epViews').hidden=!many || !batch.views.length;
     $('epRestorePruned').hidden=!many || !(current()?.pruned?.length>0);
     $('epRefScope').hidden=!many || batch.views.length<2;
-    const expected=expectedCount();
+    const expected=expectedCount(),prunedN=batch.autoPruned?.length||0,removed=batch.registrations.reduce((n,r)=>n+(r.autoPruned||0),0);
     $('epExpected').disabled=busy;
     $('epBatchSettings').hidden=!many;
-    const expHint=expected<=0?'留空按自动识别；填写后自动核对各图是否漏检或多检':
-      !batch.views.length?'已预设 '+expected+' 管，上传照片后将自动核对':
-      batch.rows.length===expected?'✓ 已匹配预设 '+expected+' 管':
+    $('epReview').hidden=!expected || (!removed && !batch.review);
+    $('epReview').disabled=busy;
+    set('epReview',batch.review?'重新自动剔除':'撤销自动剔除');
+    const expHint=expected<=0?'留空按自动识别；填后自动按多帧与点阵规律剔除多余误检':
+      !batch.views.length?'已预设 '+expected+' 管，上传照片后将自动核对与去噪':
+      batch.review?'已撤销自动剔除，当前展示全部候选点':
+      batch.rows.length===expected?(removed?'✓ 已匹配预设 '+expected+' 管（各图共剔除 '+removed+' 个观测点，橙色虚线 ×）':'✓ 已匹配预设 '+expected+' 管'):
       batch.rows.length<expected?'⚠ 预设 '+expected+' 管，当前融合 '+batch.rows.length+' 管（少 '+(expected-batch.rows.length)+' 管）':
-      '⚠ 预设 '+expected+' 管，当前融合 '+batch.rows.length+' 管（多 '+(batch.rows.length-expected)+' 管，可用「删误检点」）';
-    $('epExpectedHint').setAttribute('data-warn',String(many && expected>0 && batch.views.length>0 && batch.rows.length!==expected));
+      '⚠ 预设 '+expected+' 管，当前融合 '+batch.rows.length+' 管（多 '+(batch.rows.length-expected)+' 管）';
+    $('epExpectedHint').setAttribute('data-warn',String(many && expected>0 && batch.views.length>0 && !batch.review && batch.rows.length!==expected));
     set('epExpectedHint',expHint);
     $('epSettings').hidden=$('epLive').hidden=$('epCamera').hidden=many;
     $('epBatchInfo').hidden=!many;
@@ -168,7 +172,7 @@
       const row=many?batch.rows.find(r=>r.viewRanks[batch.index]===p.rank):null;
       const focus=many && row?.id===selected;
       const miss=many && unmatched.has(p.rank);
-      const badgeRank=row?row.rank:p.rank,badgeText=many?(batch.badgeSeq?(row?row.seq:'未'):badgeRank):'';
+      const badgeRank=row?row.rank:p.rank,badgeText=miss && batch.registrations[batch.index]?.autoPrunedRanks?.includes(p.rank)?'×':many?(batch.badgeSeq?(row?row.seq:'未'):badgeRank):'';
       const color=focus?'#fff':!many?'#71ffda':miss?'#ff8b6a':badgeRank<=3?'#ffb659':'#70d7ff';
       ctx.beginPath();ctx.ellipse(p.x,p.y,p.a,p.b,p.angle,0,2*Math.PI);
       ctx.strokeStyle='#102438';ctx.lineWidth=3*unit;ctx.stroke();
@@ -222,10 +226,11 @@
     set('epCount',(many && expected>0)?list.length+' / '+expected+' 管':list.length+' 管');
     $('epMissingBar').hidden=!(many && (total>1 || (expected>0 && total>=1)));
     if(many && (total>1 || (expected>0 && total>=1))){
+      const prunedN=batch.autoPruned?.length||0;
       const missPart=total>1?(missingList.length?'全匹配 '+(list.length-missingList.length)+' 管 · 缺图 '+missingList.length+' 管':'全部 '+list.length+' 管均完整匹配'):'';
-      const expPart=expected>0?(list.length===expected?'✓ 预设 '+expected+' 管已齐':
+      const expPart=expected>0?(list.length===expected?(prunedN?'✓ 预设 '+expected+' 管已齐（自动剔除 '+prunedN+' 个误检）':'✓ 预设 '+expected+' 管已齐'):
         list.length<expected?'⚠ 预设 '+expected+' 管，实融 '+list.length+' 管（少 '+(expected-list.length)+' 管）':
-        '⚠ 预设 '+expected+' 管，实融 '+list.length+' 管（多 '+(list.length-expected)+' 管，请用「删误检点」）'):'';
+        '⚠ 预设 '+expected+' 管，实融 '+list.length+' 管（多 '+(list.length-expected)+' 管）'):'';
       set('epMissingSummary',[expPart,missPart].filter(Boolean).join(' · '));
       $('epMissingOnly').disabled=!missingList.length;
       $('epMissingOnly').textContent=missingList.length?'仅看缺图 ('+missingList.length+')':'仅看缺图';
@@ -268,10 +273,11 @@
       const status=batch.views.map((view,i)=>{
         const r=batch.registrations[i];
         const miss=r?.accepted && r.total>r.count?'（未匹配 '+(r.total-r.count)+' 管）':'';
+        const pruned=r?.autoPruned?'（自动剔除误检 '+r.autoPruned+' 个）':'';
         const cal=view.calWarning?'（'+view.calWarning+'）':r?.quarantined?'（低支持隔离 '+r.quarantined+' 管）':'';
-        const diff=expected>0 && view.pellets.length!==expected?(view.pellets.length>expected?'（比预设多 '+(view.pellets.length-expected)+'）':'（比预设少 '+(expected-view.pellets.length)+'）'):'';
-        const label=total===1?'图 1 · '+view.pellets.length+' 管'+diff+cal:
-          '图 '+(i+1)+' · '+(r?.accepted?'检出 '+r.total+' / 匹配 '+r.count+' 管'+diff+miss:'跳过 · '+r?.reason)+cal;
+        const diff=expected>0 && view.pellets.length!==expected?(view.pellets.length>expected?'（多检 '+(view.pellets.length-expected)+'）':'（少 '+(expected-view.pellets.length)+'）'):'';
+        const label=total===1?'图 1 · '+view.pellets.length+' 管'+diff+pruned+cal:
+          '图 '+(i+1)+' · '+(r?.accepted?'检出 '+r.total+' / 匹配 '+r.count+' 管'+diff+pruned+miss:'跳过 · '+r?.reason)+cal;
         const option=line($('epView'),'option',label);option.value=String(i);
         return label;
       });
@@ -524,11 +530,17 @@
   });
   const onExpectedChange=()=>{
     const n=expectedCount();
+    batch.review=false;
     try{if(n>0)globalThis.localStorage?.setItem(expectedStoreKey,String(n));else globalThis.localStorage?.removeItem?.(expectedStoreKey);}catch{}
     if(many && batch.views.length){notice('');commitBatch(batch.views,batch.index,batch.frame);}
     else render();
   };
   $('epExpected').oninput=$('epExpected').onchange=onExpectedChange;
+  $('epReview').onclick=()=>{
+    if(!many || !batch.views.length)return;
+    notice('');
+    commitBatch(batch.views,batch.index,batch.frame,batch.points,{review:!batch.review});
+  };
   $('epOrderMode').onchange=()=>{
     if(many && batch.views.length){batch.selected=null;commitBatch(batch.views,batch.index,batch.frame);}
     else ranking();
@@ -658,9 +670,9 @@
     if(Object.keys(template).some(k=>!pts[k]))throw Error('未匹配全部参考色');
     return ep.detect(frame,pts);
   }
-  function commitBatch(views,index,frame,points=batch.points){
-    const expected=expectedCount();
-    batch={...batch,views,index,points,frame,...ep.fuse(views,{peer:true,orderMode:$('epOrderMode').value||'row',expectedCount:expected})};
+  function commitBatch(views,index,frame,points=batch.points,{review=false}={}){
+    const expected=review?0:expectedCount();
+    batch={...batch,views,index,points,frame,review,...ep.fuse(views,{peer:true,orderMode:$('epOrderMode').value||'row',expectedCount:expected})};
     if(groupMode)resetGroupSelection();
     const layout=!groupMode && rep.list[0]?.layout;
     const before=batch.rows.length;
@@ -680,16 +692,19 @@
       notice([...(warns.length?['未纳入统计：'+warns.join('；')]:[]),
         '按首组管位匹配 '+batch.rows.length+'/'+layout.length+'，隔离额外点 '+(before-batch.rows.length)+' 个'].join('。'));
     }else if(expected>0 && batch.rows.length && !warns.length){
+      const prunedN=batch.autoPruned?.length||0;
       const offViews=views.map((v,i)=>{
         if(!batch.registrations[i]?.accepted && views.length>1)return null;
         const d=v.pellets.length-expected;
-        return d===0?null:'图'+(i+1)+(d>0?'多'+d:'少'+(-d));
+        return d===0?null:'图'+(i+1)+(d>0?'多检'+d:'少'+(-d));
       }).filter(Boolean);
       if(batch.rows.length!==expected){
         const diff=batch.rows.length-expected;
-        notice('预设 '+expected+' 管：当前融合 '+batch.rows.length+' 管（'+(diff>0?'多 '+diff+' 管，可用「删误检点」移除多余点':'少 '+(-diff)+' 管，请核对漏检')+'）'+(offViews.length?' · '+offViews.join('、'):'')+'。');
+        notice('预设 '+expected+' 管：当前融合 '+batch.rows.length+' 管（'+(diff>0?'多 '+diff+' 管':'少 '+(-diff)+' 管，请核对是否漏检')+'）'+(offViews.length?' · '+offViews.join('、'):'')+'。');
+      }else if(prunedN){
+        notice('已按预设 '+expected+' 管融合，并自动剔除 '+prunedN+' 个多余误检点（图中虚线珊瑚圈标出）。');
       }else if(offViews.length){
-        notice('已按预设融齐 '+expected+' 管（其中 '+offViews.join('、')+'）。');
+        notice('已按预设融齐 '+expected+' 管（'+offViews.join('、')+' 的单帧异常已忽略）。');
       }
     }
     render();

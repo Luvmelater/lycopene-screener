@@ -1,16 +1,16 @@
 <!doctype html>
 <html lang="zh-CN">
 <head>
-<meta id="assetVersion" content="d8270e4ed4f3">
+<meta id="assetVersion" content="8e21a38ed76e">
 <meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
 <meta name="theme-color" content="#eff3f3"><title>LycoScope · 菌落筛选工作台</title>
 <link rel="manifest" href="./manifest.webmanifest">
 <link rel="icon" type="image/png" href="./icon-192.png">
 <link rel="apple-touch-icon" href="./icon-192.png">
-<link rel="stylesheet" href="./style.css?v=d8270e4ed4f3">
-<script src="./detector.js?v=d8270e4ed4f3" defer></script><script src="./fusion.js?v=d8270e4ed4f3" defer></script><script src="./demo.js?v=d8270e4ed4f3" defer></script><script src="./results.js?v=d8270e4ed4f3" defer></script><script src="./distribution.js?v=d8270e4ed4f3" defer></script><script src="./viewer.js?v=d8270e4ed4f3" defer></script><script src="./capture.js?v=d8270e4ed4f3" defer></script><script src="./session.js?v=d8270e4ed4f3" defer></script><script src="./app.js?v=d8270e4ed4f3" defer></script>
-<link rel="stylesheet" href="./ep.css?v=d8270e4ed4f3">
-<script src="./ep.js?v=d8270e4ed4f3" defer></script><script src="./ep-ui.js?v=d8270e4ed4f3" defer></script>
+<link rel="stylesheet" href="./style.css?v=8e21a38ed76e">
+<script src="./detector.js?v=8e21a38ed76e" defer></script><script src="./fusion.js?v=8e21a38ed76e" defer></script><script src="./demo.js?v=8e21a38ed76e" defer></script><script src="./results.js?v=8e21a38ed76e" defer></script><script src="./distribution.js?v=8e21a38ed76e" defer></script><script src="./viewer.js?v=8e21a38ed76e" defer></script><script src="./capture.js?v=8e21a38ed76e" defer></script><script src="./session.js?v=8e21a38ed76e" defer></script><script src="./app.js?v=8e21a38ed76e" defer></script>
+<link rel="stylesheet" href="./ep.css?v=8e21a38ed76e">
+<script src="./ep.js?v=8e21a38ed76e" defer></script><script src="./ep-ui.js?v=8e21a38ed76e" defer></script>
 </head>
 <body>
 <header class="topbar"><div class="navwrap">
@@ -158,7 +158,8 @@
           </div>
           <div class="panelhead" id="epBatchSettings" hidden>
             <label>预设管数 <input id="epExpected" type="number" min="1" step="1" placeholder="自动" inputmode="numeric" aria-label="事先预设总管数"></label>
-            <span id="epExpectedHint" class="epExpectedHint">留空按自动识别；填写后自动核对各图是否漏检或多检</span>
+            <span id="epExpectedHint" class="epExpectedHint">留空按自动识别；填写后自动剔除多余点并提示漏检</span>
+            <button class="textbtn" id="epReview" hidden>撤销自动剔除</button>
           </div>
           <div class="panelhead" id="epViews" hidden>
             <select id="epView" aria-label="查看各角度与配准结果"></select>

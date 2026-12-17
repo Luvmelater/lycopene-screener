@@ -77,23 +77,26 @@
     }).sort((a,b)=>a-b);
     return {rgb,innerSpread,outerSpread:outer[Math.floor(.75*(outer.length-1))]};
   }
-  function sameMaterial(rgb,src,key){
-    if(key==='white'){
-      const delta=rgb.map((v,i)=>v-src[i]);
-      return Math.max(...delta)-Math.min(...delta)<=22 && Math.max(...delta.map(Math.abs))<=62;
+  function sameMaterial(rgb,src,key,ctx){
+    const delta=rgb.map((v,i)=>v-src[i]);
+    if(key==='white')return Math.max(...delta)-Math.min(...delta)<=22 && Math.max(...delta.map(Math.abs))<=62;
+    if(key==='black')return Math.max(...delta)-Math.min(...delta)<=24 && Math.max(...delta.map(Math.abs))<=58;
+    if(colorDist(rgb,src)<=34 && Math.abs(excess(rgb)-excess(src))<=6 &&
+      Math.abs(rgb[2]/rgb[0]-src[2]/src[0])<=.07)return true;
+    if(ctx?.srcCal && ctx?.dstCal && (ctx.dstCal.patches?.white || ctx.dstCal.patches?.black)){
+      const s=correct(src,ctx.srcCal),d=correct(rgb,ctx.dstCal);
+      if(s[0]>20 && d[0]>20 && Math.abs(excess(d)-excess(s))<=7 && Math.abs(d[2]/d[0]-s[2]/s[0])<=.08)return true;
     }
-    if(colorDist(rgb,src)>(key==='black'?19:34))return false;
-    return key!=='red' || (Math.abs(excess(rgb)-excess(src))<=6 &&
-      Math.abs(rgb[2]/rgb[0]-src[2]/src[0])<=.07);
+    return false;
   }
-  function matchPatch(frame,approx,key,srcRgb){
+  function matchPatch(frame,approx,key,srcRgb,ctx){
     const {width:w,height:h}=frame,r=Math.max(2,Math.round(Math.min(w,h)*.012));
     const cx=Math.round(approx.x*(w-1)),cy=Math.round(approx.y*(h-1));
     const reach=Math.round(Math.max(w,h)*.08),step=Math.max(2,Math.round(r*.6));
     let bestX=cx,bestY=cy,bestScore=Infinity;
     function consider(x,y){
       const p=probePatch(frame,x,y,r,key);
-      if(!p || p.innerSpread>16 || p.outerSpread>24 || !sameMaterial(p.rgb,srcRgb,key))return;
+      if(!p || p.innerSpread>16 || p.outerSpread>24 || !sameMaterial(p.rgb,srcRgb,key,ctx))return;
       const score=colorDist(p.rgb,srcRgb)+2.5*p.innerSpread+.5*p.outerSpread+.15*Math.hypot(x-cx,y-cy);
       if(score<bestScore){bestScore=score;bestX=x;bestY=y;}
     }
@@ -106,7 +109,7 @@
       for(let x=Math.max(r,bx-step);x<=Math.min(w-1-r,bx+step);x+=fine)consider(x,y);
     const point={x:bestX/(w-1),y:bestY/(h-1),srcRgb};
     const {rgb}=samplePatch(frame,point);
-    return patchFits(rgb,key) && sameMaterial(rgb,srcRgb,key)?point:null;
+    return patchFits(rgb,key) && sameMaterial(rgb,srcRgb,key,ctx)?point:null;
   }
   // Scan non-pellet regions for the white, black and red reference cards
   // with minimal inner/border color spread.
@@ -114,14 +117,14 @@
     const {data,width:w,height:h}=frame,r=Math.max(2,Math.round(Math.min(w,h)*.012));
     const step=Math.max(3,Math.round(r*.6)),pad=Math.max(4,r+2);
     const nearPellet=(x,y)=>pellets.some(p=>distance(p,x,y)<=Math.max((p.a||r)*2.2,r*2.5));
-    function findBest(key,prefilter,strictFit,costFn){
+    function findBest(key,prefilter,strictFit,costFn,maxIn=16,maxOut=24){
       let bx=-1,by=-1,best=Infinity,bProbe=null;
       function consider(x,y){
         if(nearPellet(x,y))return;
         const p=probePatch(frame,x,y,r,key);
         if(!p || !strictFit(p.rgb))return;
         const edge=Math.min(x,y,w-1-x,h-1-y);
-        if((key==='white' && edge<2*r) || p.innerSpread>16 || p.outerSpread>24)return;
+        if((key==='white' && edge<2*r) || p.innerSpread>maxIn || p.outerSpread>maxOut)return;
         const sc=costFn(p)+(key==='red' ? .5:3)*Math.max(0,5-edge/r);
         if(sc<best){best=sc;bx=x;by=y;bProbe=p;}
       }
@@ -137,10 +140,20 @@
       return {x:bx/(w-1),y:by/(h-1),rgb:bProbe.rgb,spread:bProbe.innerSpread};
     }
     const chroma=c=>Math.max(...c)-Math.min(...c);
-    const white=findBest('white',
+    const whiteCost=p=>p.innerSpread+.6*p.outerSpread+(Math.min(...p.rgb)>=253?4:0)-.06*Math.min(248,Math.min(...p.rgb));
+    let white=findBest('white',
       (R,G,B)=>Math.min(R,G,B)>=185 && Math.max(R,G,B)-Math.min(R,G,B)<=28,
       c=>Math.min(...c)>=200 && chroma(c)<=22,
-      p=>p.innerSpread+.6*p.outerSpread+(Math.min(...p.rgb)>=253?4:0)-.06*Math.min(248,Math.min(...p.rgb)));
+      whiteCost);
+    if(!white){
+      const lumas=[];
+      for(let k=0;k<data.length;k+=4*97)lumas.push((data[k]+data[k+1]+data[k+2])/3);
+      const minWhite=Math.max(170,(lumas.length?median(lumas):80)+65);
+      white=findBest('white',
+        (R,G,B)=>Math.min(R,G,B)>=minWhite-10 && Math.max(R,G,B)-Math.min(R,G,B)<=22,
+        c=>Math.min(...c)>=minWhite && chroma(c)<=18,
+        whiteCost,12,18);
+    }
     const black=findBest('black',
       (R,G,B)=>Math.max(R,G,B)<=blackMax && Math.max(R,G,B)-Math.min(R,G,B)<=28,
       c=>Math.max(...c)<=blackMax && chroma(c)<=25,
@@ -184,7 +197,16 @@
         }
       }
       const srcRgb=p.srcRgb||srcView?.calibration?.patches?.[key]?.rgb||samplePatch(srcFrame,p).rgb;
-      const match=matchPatch(dstFrame,approx,key,srcRgb);
+      let ctx=null;
+      if(key==='red' && (mapped.white || mapped.black)){
+        try{
+          const dstCal=calibrate(dstFrame,{...(mapped.white?{white:mapped.white}:{}),...(mapped.black?{black:mapped.black}:{})});
+          const srcCal=srcView?.calibration?.patches && (srcView.calibration.patches.white||srcView.calibration.patches.black)?
+            srcView.calibration:calibrate(srcFrame,{...(srcPoints.white?{white:srcPoints.white}:{}),...(srcPoints.black?{black:srcPoints.black}:{})});
+          ctx={srcCal,dstCal};
+        }catch{}
+      }
+      const match=matchPatch(dstFrame,approx,key,srcRgb,ctx);
       if(match)mapped[key]=match;
     }
     return mapped;
@@ -330,6 +352,143 @@
     if(!Number.isFinite(w) || Math.abs(w)<1e-6)return {x:p.x,y:p.y};
     return {x:((m[0]*u+m[1]*v+m[2])/w)*dstStats.scale+dstStats.cx,y:((m[3]*u+m[4]*v+m[5])/w)*dstStats.scale+dstStats.cy};
   }
+  // Fit rows independently: perspective changes both pitch and slope across a rack.
+  // Evaluate factor pairs of the preset, never a fixed rack size or a colour cutoff.
+  function fitRack(points,target){
+    if(target<6 || points.length<target*.85 || points.length>target*2)return null;
+    const pitch=pitchOf(points);
+    if(!pitch)return null;
+    let best=null;
+    for(let cols=3;cols<=target/2;cols++){
+      if(target%cols)continue;
+      const height=target/cols,lines=[];
+      for(const a of points)for(const b of points){
+        const dx=(b.x-a.x)/(cols-1),dy=(b.y-a.y)/(cols-1);
+        if(dx<pitch*.65 || dx>pitch*2.2 || Math.abs(dy)>dx*.6)continue;
+        for(const bend of [-.24,-.12,0,.12,.24]){
+          const cells=[],errors=[];
+          for(let c=0;c<cols;c++){
+            const t=c+bend*c*(cols-1-c)/(cols-1);
+            const x=a.x+t*dx,y=a.y+t*dy;
+            let hit=null,err=.34;
+            for(const p of points){
+              if(Math.abs(p.x-x)>=err*dx || Math.abs(p.y-y)>=err*dx)continue;
+              const d=Math.hypot(p.x-x,p.y-y)/dx;
+              if(d<err && !cells.includes(p)){err=d;hit=p;}
+            }
+            cells.push(hit);errors.push(err);
+          }
+          const cost=errors.reduce((s,e)=>s+e*e,0)/cols;
+          if(cost<.035)lines.push({cells,cost,y:(a.y+b.y)/2,dx,dy,bend});
+        }
+      }
+      const used=new Set(),rack=[];
+      for(const line of lines.sort((a,b)=>a.cost-b.cost+.025*((a.dy/a.dx)**2-(b.dy/b.dx)**2))){
+        if(line.cells.some(p=>used.has(p)))continue;
+        if(rack.some(l=>Math.abs(l.y-line.y)<pitch*.5))continue;
+        rack.push(line);
+        line.cells.forEach(p=>{if(p)used.add(p);});
+        if(rack.length===height)break;
+      }
+      if(rack.length===height-1){
+        const last=rack.slice().sort((a,b)=>b.y-a.y)[0];
+        const tail=points.filter(p=>!used.has(p) && p.y>last.y+pitch*.5).sort((a,b)=>a.x-b.x);
+        if(tail.length===cols-1 && tail.every((p,c)=>last.cells[c] && Math.abs(p.x-last.cells[c].x)<last.dx*.4 && p.y-last.cells[c].y<pitch*2))
+          rack.push({...last,y:median(tail.map(p=>p.y)),cells:[...tail,null],cost:.025});
+      }
+      if(rack.length!==height)continue;
+      rack.sort((a,b)=>a.y-b.y);
+      let cost=0;
+      for(let i=0;i<height;i++){
+        const l=rack[i];
+        cost+=l.cost;
+        if(!i)continue;
+        const prev=rack[i-1];
+        const shift=Math.abs(l.cells[0].x-prev.cells[0].x)/l.dx;
+        cost+=shift*shift*.15+((l.dy-prev.dy)/l.dx)**2*.2;
+      }
+      if(cost/height<.03 && (!best || cost/height<best.cost))
+        best={cols,cost:cost/height,cells:rack.flatMap(l=>l.cells),lines:rack,aspect:median(points.map(p=>p.b?p.a/p.b:1))};
+    }
+    return best;
+  }
+  function refineCells(fits,views,eligible,target){
+    const occupied=fits.map(f=>new Set(f?.cells));
+    for(let k=0;k<target;k++){
+      const choices=[];
+      for(const i of eligible){
+        const f=fits[i],p=f.cells[k];
+        if(!p)continue;
+        const {dx,dy,bend,cells}=f.lines[Math.floor(k/f.cols)];
+        const c=k%f.cols,t=c+bend*c*(f.cols-1-c)/(f.cols-1);
+        const x=cells[0].x+t*dx,y=cells[0].y+t*dy;
+        const options=views[i].pellets.filter(q=>q===p ||
+          (!occupied[i].has(q) && distance(q,x,y)<.32*dx));
+        choices.push({i,options:options.map(q=>({q,u:(q.x-x)/dx,v:(q.y-y)/dx}))});
+      }
+      for(const {i,options} of choices){
+        if(options.length<2)continue;
+        const quality=({q,u,v})=>{
+          const support=choices.filter(frame=>frame.options.some(o=>Math.hypot(o.u-u,o.v-v)<.12)).length;
+          const shape=Math.abs(Math.log((q.b?q.a/q.b:1)/fits[i].aspect));
+          return Math.hypot(u,v)+.035*shape+.04*(q.glare||0)-.08*support/choices.length;
+        };
+        const best=options.reduce((a,b)=>quality(a)<=quality(b)?a:b).q;
+        occupied[i].delete(fits[i].cells[k]);
+        fits[i].cells[k]=best;
+        occupied[i].add(best);
+      }
+    }
+  }
+  function fuseRack(views,eligible,excluded,target,mode){
+    const fits=views.map((v,i)=>eligible.includes(i)?fitRack(v.pellets,target):null);
+    if(eligible.some(i=>!fits[i] || fits[i].cols!==fits[eligible[0]].cols))return null;
+    refineCells(fits,views,eligible,target);
+    const anchorIndex=eligible.reduce((a,b)=>fits[a].cost<=fits[b].cost?a:b);
+    const {cols}=fits[anchorIndex],rows=[],autoPruned=[];
+    for(let k=0;k<target;k++){
+      const pts=fits.map(f=>f?.cells[k]||null);
+      const p=pts[anchorIndex]||pts.find(Boolean);
+      if(!p)continue;
+      const gridRow=1+Math.floor(k/cols),gridCol=1+k%cols;
+      const seq=mode==='row'?k+1:(gridCol-1)*target/cols+gridRow;
+      rows.push({...p,gridRow,gridCol,seq,id:'#'+seq,...summarize(pts.map(q=>q?.score??null)),
+        viewRanks:pts.map(q=>q?.rank??null),viewWarnings:pts.map(q=>q?.warnings??null)});
+    }
+    const registrations=fits.map((f,i)=>{
+      if(!f)return excluded;
+      const pellets=views[i].pellets,extra=pellets.filter(p=>!f.cells.includes(p));
+      for(const p of extra)autoPruned.push({...p,viewIndex:i});
+      return {accepted:true,anchor:i===anchorIndex,total:pellets.length,count:pellets.length-extra.length,
+        autoPruned:extra.length,autoPrunedRanks:extra.map(p=>p.rank),unmatchedRanks:extra.map(p=>p.rank),grid:true,rescued:0,added:0};
+    });
+    return {rows:rank(rows),anchorIndex,registrations,autoPruned,quarantined:[]};
+  }
+  function trimExcess(rows,target,accepted){
+    const removed=[];
+    const radiusOf=p=>Number.isFinite(p.a) && Number.isFinite(p.b)?Math.sqrt(Math.max(1,p.a*p.b)):1;
+    while(target>0 && rows.length>target){
+      const pitch=pitchOf(rows)||1;
+      const typical=median(rows.map(radiusOf))||1;
+      const theta=rackTheta(rows,pitch),cs=Math.cos(theta),sn=Math.sin(theta);
+      const uv=rows.map((p,idx)=>({idx,u:p.x*cs+p.y*sn,v:-p.x*sn+p.y*cs}));
+      const rowGroups=clusterAxis(uv,'v',pitch*.42),colGroups=clusterAxis(uv,'u',pitch*.42);
+      const rowSize=new Map(),colSize=new Map();
+      for(const g of rowGroups)for(const item of g)rowSize.set(item.idx,g.length);
+      for(const g of colGroups)for(const item of g)colSize.set(item.idx,g.length);
+      const medRow=Math.max(1,median(rowGroups.map(g=>g.length))),medCol=Math.max(1,median(colGroups.map(g=>g.length)));
+      const quality=rows.map((p,i)=>{
+        const ds=rows.filter((_,j)=>j!==i).map(q=>distance(p,q.x,q.y)/pitch);
+        const links=ds.reduce((s,d)=>s+Math.max(0,1-Math.abs(1-d)*3),0);
+        const rf=Math.min(1,(rowSize.get(i)||1)/medRow),cf=Math.min(1,(colSize.get(i)||1)/medCol);
+        const gridBonus=Math.max(rf,cf)+((rf+cf)/2);
+        return links+gridBonus+2*(p.views||1)/Math.max(1,accepted)-Math.abs(Math.log(radiusOf(p)/typical))-
+          (p.glare||0)-Math.max(0,(p.b?p.a/p.b:1)-1.5);
+      });
+      removed.push(...rows.splice(quality.indexOf(Math.min(...quality)),1));
+    }
+    return removed;
+  }
   function chooseAnchor(views,expectedCount=0){
     const target=Number.isSafeInteger(expectedCount) && expectedCount>0?expectedCount:(views.length?median(views.map(v=>v.pellets.length)):0);
     let bestIdx=0,bestKey=[-1,-Infinity,-1,-Infinity];
@@ -355,10 +514,15 @@
     const keys=Object.keys(patches(ref));
     const eligible=views.map((v,i)=>i).filter(i=>!views[i].calWarning && keys.every(k=>{
       const rgb=patches(views[i])[k]?.rgb;
-      return rgb && sameMaterial(rgb,ref.points?.[k]?.srcRgb||patches(ref)[k].rgb,k);
+      const ctx=k==='red'?{srcCal:ref.calibration,dstCal:views[i].calibration}:null;
+      return rgb && sameMaterial(rgb,ref.points?.[k]?.srcRgb||patches(ref)[k].rgb,k,ctx);
     }));
     const excluded={accepted:false,count:0,reason:'色卡缺失或基准不一致，未纳入统计'};
     if(!eligible.length)return {rows:[],anchorIndex:-1,registrations:views.map(()=>excluded)};
+    if(Number.isSafeInteger(expectedCount) && expectedCount>0){
+      const grid=fuseRack(views,eligible,excluded,expectedCount,orderMode);
+      if(grid)return grid;
+    }else expectedCount=0;
     const anchorIdx=eligible[chooseAnchor(eligible.map(i=>views[i]),expectedCount)],anchor=views[anchorIdx];
     const empty=()=>views.map(()=>null);
     const rows=anchor.pellets.map(p=>({...p,viewScores:empty(),viewWarnings:empty(),viewRanks:empty()}));
@@ -432,8 +596,17 @@
       reg.unmatchedRanks.push(rank);
       reg.quarantined=(reg.quarantined||0)+1;
     });
+    const autoPruned=trimExcess(cleanRows,expectedCount,accepted);
+    for(const p of autoPruned)p.viewRanks.forEach((rank,i)=>{
+      if(rank==null)return;
+      const reg=registrations[i];
+      reg.unmatchedRanks.push(rank);
+      reg.autoPruned=(reg.autoPruned||0)+1;
+      reg.count=Math.max(0,reg.count-1);
+      (reg.autoPrunedRanks??=[]).push(rank);
+    });
     const ordered=spatialOrder(cleanRows,orderMode).map(p=>({...p,id:'#'+p.seq}));
-    return {rows:rank(ordered),registrations,anchorIndex:anchorIdx,quarantined};
+    return {rows:rank(ordered),registrations,anchorIndex:anchorIdx,quarantined,autoPruned};
   }
   function fuse(views,options={}){
     if(options?.peer)return fusePeer(views,options.orderMode||'row',options.expectedCount||0);
@@ -496,25 +669,31 @@
     if(row.readings)return [];
     return row.viewScores.map((v,i)=>v==null?'图'+(i+1):null).filter(Boolean);
   }
-  function spatialOrder(rows,mode='row'){
-    if(!rows?.length)return [];
-    if(rows.length===1)return [{...rows[0],seq:1,gridRow:1,gridCol:1}];
-    const nn=rows.map(p=>Math.min(...rows.filter(q=>q!==p).map(q=>distance(p,q.x,q.y)))).filter(Number.isFinite);
-    const pitch=nn.length?median(nn):1;
+  function rackTheta(rows,pitch){
     const links=[];
     for(let i=0;i<rows.length;i++)for(let j=i+1;j<rows.length;j++){
       const dx=rows[j].x-rows[i].x,dy=rows[j].y-rows[i].y,d=Math.hypot(dx,dy);
       if(d>0 && d<=pitch*1.55 && Math.abs(dx)>Math.abs(dy))links.push(dx>0?[dx,dy]:[-dx,-dy]);
     }
-    const theta=links.length>=3?Math.atan2(median(links.map(l=>l[1])),median(links.map(l=>l[0]))):0;
-    const cs=Math.cos(theta),sn=Math.sin(theta);
-    const pts=rows.map(r=>({row:r,u:r.x*cs+r.y*sn,v:-r.x*sn+r.y*cs})).sort((a,b)=>a.v-b.v);
-    const gridRows=[];
-    for(const item of pts){
-      const cur=gridRows[gridRows.length-1];
-      if(!cur || item.v-cur[cur.length-1].v>pitch*.45)gridRows.push([item]);
+    return links.length>=3?Math.atan2(median(links.map(l=>l[1])),median(links.map(l=>l[0]))):0;
+  }
+  function clusterAxis(items,key,gap){
+    const sorted=items.slice().sort((a,b)=>a[key]-b[key]);
+    const groups=[];
+    for(const item of sorted){
+      const cur=groups[groups.length-1];
+      if(!cur || item[key]-cur[cur.length-1][key]>gap)groups.push([item]);
       else cur.push(item);
     }
+    return groups;
+  }
+  function spatialOrder(rows,mode='row'){
+    if(!rows?.length)return [];
+    if(rows.length===1)return [{...rows[0],seq:1,gridRow:1,gridCol:1}];
+    const pitch=pitchOf(rows)||1;
+    const theta=rackTheta(rows,pitch),cs=Math.cos(theta),sn=Math.sin(theta);
+    const pts=rows.map(r=>({row:r,u:r.x*cs+r.y*sn,v:-r.x*sn+r.y*cs}));
+    const gridRows=clusterAxis(pts,'v',pitch*.45);
     const tagged=[];
     gridRows.forEach((line,r)=>{
       line.sort((a,b)=>a.u-b.u);
