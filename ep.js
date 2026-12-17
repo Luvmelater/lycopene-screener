@@ -89,20 +89,33 @@
     }
     return false;
   }
-  function matchPatch(frame,approx,key,srcRgb,ctx){
+  function matchPatch(frame,approx,key,srcRgb,ctx,guide){
     const {width:w,height:h}=frame,r=Math.max(2,Math.round(Math.min(w,h)*.012));
     const cx=Math.round(approx.x*(w-1)),cy=Math.round(approx.y*(h-1));
-    const reach=Math.round(Math.max(w,h)*.08),step=Math.max(2,Math.round(r*.6));
+    const reach=Math.round(Math.max(w,h)*.14),step=Math.max(2,Math.round(r*.6));
     let bestX=cx,bestY=cy,bestScore=Infinity;
     function consider(x,y){
       const p=probePatch(frame,x,y,r,key);
       if(!p || p.innerSpread>16 || p.outerSpread>24 || !sameMaterial(p.rgb,srcRgb,key,ctx))return;
-      const score=colorDist(p.rgb,srcRgb)+2.5*p.innerSpread+.5*p.outerSpread+.15*Math.hypot(x-cx,y-cy);
-      if(score<bestScore){bestScore=score;bestX=x;bestY=y;}
+      const edge=Math.min(x,y,w-1-x,h-1-y);
+      const drift=guide?Math.hypot(x-guide.x,y-guide.y):0;
+      if(guide && drift>guide.limit)return;
+      const score=(key==='black'?6*Math.max(0,5-edge/r):0)+.22*drift+colorDist(p.rgb,srcRgb)+2.5*p.innerSpread+.5*p.outerSpread+.15*Math.hypot(x-cx,y-cy);
+      if(score<bestScore){
+        const {rgb}=samplePatch(frame,{x:x/(w-1),y:y/(h-1)});
+        if(!patchFits(rgb,key) || !sameMaterial(rgb,srcRgb,key,ctx))return;
+        bestScore=score;bestX=x;bestY=y;
+      }
     }
     consider(cx,cy);
     for(let y=Math.max(r,cy-reach);y<=Math.min(h-1-r,cy+reach);y+=step)
       for(let x=Math.max(r,cx-reach);x<=Math.min(w-1-r,cx+reach);x+=step)consider(x,y);
+    if(!Number.isFinite(bestScore) && guide){
+      const fine=Math.max(1,Math.floor(step/3));
+      for(let y=Math.max(r,cy-reach);y<=Math.min(h-1-r,cy+reach);y+=fine)
+        for(let x=Math.max(r,cx-reach);x<=Math.min(w-1-r,cx+reach);x+=fine)
+          if(Math.hypot(x-cx,y-cy)<=guide.limit)consider(x,y);
+    }
     if(!Number.isFinite(bestScore))return null;
     const fine=Math.max(1,Math.floor(step/3)),bx=bestX,by=bestY;
     for(let y=Math.max(r,by-step);y<=Math.min(h-1-r,by+step);y+=fine)
@@ -125,7 +138,7 @@
         if(!p || !strictFit(p.rgb))return;
         const edge=Math.min(x,y,w-1-x,h-1-y);
         if((key==='white' && edge<2*r) || p.innerSpread>maxIn || p.outerSpread>maxOut)return;
-        const sc=costFn(p)+(key==='red' ? .5:3)*Math.max(0,5-edge/r);
+        const sc=costFn(p,x,y)+(key==='red' ? .5:3)*Math.max(0,5-edge/r);
         if(sc<best){best=sc;bx=x;by=y;bProbe=p;}
       }
       for(let y=pad;y<=h-1-pad;y+=step)
@@ -154,7 +167,7 @@
         c=>Math.min(...c)>=minWhite && chroma(c)<=18,
         whiteCost,12,18);
     }
-    const black=findBest('black',
+    let black=findBest('black',
       (R,G,B)=>Math.max(R,G,B)<=blackMax && Math.max(R,G,B)-Math.min(R,G,B)<=28,
       c=>Math.max(...c)<=blackMax && chroma(c)<=25,
       p=>p.innerSpread+.6*p.outerSpread+.15*Math.max(...p.rgb));
@@ -163,6 +176,26 @@
       (R,G,B)=>R>=110 && 100*(R-G)/R>=25 && R-B>=22,
       c=>c[0]>=120 && excess(c)>=30 && c[0]-c[2]>=30,
       p=>p.innerSpread+.6*p.outerSpread+Math.max(0,78-excess(p.rgb))*2+(p.rgb[0]>=252?8:0)+(p.rgb[1]-blkG<15?16:0)-.06*Math.min(40,Math.max(0,p.rgb[1]-blkG)));
+    if(white && red && black){
+      const span=Math.hypot((white.x-red.x)*w,(white.y-red.y)*h);
+      const limit=Math.max(9*r,Math.min(.18*Math.min(w,h),1.65*span),span*.55);
+      black=findBest('black',
+        (R,G,B)=>Math.max(R,G,B)<=blackMax && Math.max(R,G,B)-Math.min(R,G,B)<=28,
+        c=>Math.max(...c)<=blackMax && chroma(c)<=25,
+        (p,x,y)=>{
+          const d=Math.min(...[white,red].map(q=>Math.hypot(x-q.x*(w-1),y-q.y*(h-1))));
+          const across=Math.abs((x-white.x*(w-1))*(red.y-white.y)*h-(y-white.y*(h-1))*(red.x-white.x)*w)/Math.max(1,span);
+          if(d>limit+2*r)return Infinity;
+          // A black swatch often has a lighter surround on several sides.
+          // Penalize continuous shadows without requiring a particular backing.
+          let light=0;
+          for(let i=0;i<12;i++){
+            const u=x+Math.round(4.5*r*Math.cos(i*Math.PI/6)),v=y+Math.round(4.5*r*Math.sin(i*Math.PI/6));
+            if(u>=0 && u<w && v>=0 && v<h && data[4*(v*w+u)+1]>p.rgb[1]+80)light++;
+          }
+          return 10*Math.max(0,7-light)+.08*Math.max(0,across-10*r)+.01*d+p.innerSpread+.6*p.outerSpread+.36*Math.max(...p.rgb)+.12*Math.max(0,d-limit);
+        });
+    }
     const out={};
     if(white)out.white=white;
     if(black)out.black=black;
@@ -175,7 +208,7 @@
     return {cx,cy,scale:Math.sqrt(2*mean(p=>(p.x-cx)**2+(p.y-cy)**2))};
   }
   function syncPatches(srcFrame,srcView,srcPoints,dstFrame,dstView){
-    const mapped={};
+    const mapped={},predicted={};
     if(!srcPoints || !Object.keys(srcPoints).length)return mapped;
     let reg=null;
     if(srcView?.pellets?.length>=6 && dstView?.pellets?.length>=6){
@@ -196,6 +229,7 @@
           approx={x:Math.max(0,Math.min(1,x/(dstFrame.width-1))),y:Math.max(0,Math.min(1,y/(dstFrame.height-1)))};
         }
       }
+      predicted[key]=approx;
       const srcRgb=p.srcRgb||srcView?.calibration?.patches?.[key]?.rgb||samplePatch(srcFrame,p).rgb;
       let ctx=null;
       if(key==='red' && (mapped.white || mapped.black)){
@@ -208,6 +242,21 @@
       }
       const match=matchPatch(dstFrame,approx,key,srcRgb,ctx);
       if(match)mapped[key]=match;
+    }
+    // Use the red card as a translation anchor. White paper can span a large area.
+    if(mapped.red){
+      const w=dstFrame.width-1,h=dstFrame.height-1;
+      for(const key of ['white','black']){
+        const p=srcPoints[key];
+        if(!p)continue;
+        const dx=(predicted[key].x-predicted.red.x)*w,dy=(predicted[key].y-predicted.red.y)*h;
+        const guide={x:mapped.red.x*w+dx,y:mapped.red.y*h+dy,
+          limit:Math.max((key==='white' ? .18 : .095)*Math.min(w,h),.55*Math.hypot(dx,dy))};
+        const rgb=p.srcRgb||srcView?.calibration?.patches?.[key]?.rgb||samplePatch(srcFrame,p).rgb;
+        const hit=matchPatch(dstFrame,{x:guide.x/w,y:guide.y/h},key,rgb,null,guide);
+        if(hit)mapped[key]=hit;
+        else if(key==='black')delete mapped.black;
+      }
     }
     return mapped;
   }
@@ -340,7 +389,10 @@
 
   function summarize(values){
     const scores=values.filter(Number.isFinite);
-    return {score:median(scores),spread:Math.max(...scores)-Math.min(...scores),views:scores.length,viewScores:values};
+    const score=median(scores),mad=median(scores.map(v=>Math.abs(v-score)));
+    const outlierFrames=values.flatMap((v,i)=>scores.length>=3 && Number.isFinite(v) &&
+      Math.abs(v-score)>=Math.max(12,4*mad)?[i+1]:[]);
+    return {score,outlierFrames,spread:Math.max(...scores)-Math.min(...scores),views:scores.length,viewScores:values};
   }
   function pitchOf(list){
     if(list.length<2)return 0;
@@ -442,10 +494,58 @@
   }
   function fuseRack(views,eligible,excluded,target,mode){
     const fits=views.map((v,i)=>eligible.includes(i)?fitRack(v.pellets,target):null);
-    if(eligible.some(i=>!fits[i] || fits[i].cols!==fits[eligible[0]].cols))return null;
-    refineCells(fits,views,eligible,target);
-    const anchorIndex=eligible.reduce((a,b)=>fits[a].cost<=fits[b].cost?a:b);
-    const {cols}=fits[anchorIndex],rows=[],autoPruned=[];
+    const votes=new Map();
+    for(const i of eligible){
+      const f=fits[i];
+      if(!f)continue;
+      if(!votes.has(f.cols))votes.set(f.cols,[]);
+      votes.get(f.cols).push(i);
+    }
+    const majority=[...votes.values()].find(ids=>ids.length>eligible.length/2);
+    if(!majority)return null;
+    refineCells(fits,views,majority,target);
+    const anchorIndex=majority.reduce((a,b)=>fits[a].cost<=fits[b].cost?a:b);
+    const {cols,cells,lines}=fits[anchorIndex],rows=[],autoPruned=[];
+    // Project only into fixed slots. Missing anchor cells use the fitted row curve.
+    const slots=cells.map((p,k)=>{
+      if(p)return p;
+      const l=lines[Math.floor(k/cols)],c=k%cols,t=c+l.bend*c*(cols-1-c)/(cols-1);
+      return {x:l.cells[0].x+t*l.dx,y:l.cells[0].y+t*l.dy};
+    });
+    const pitch=pitchOf(slots),dest=cloudStats(slots);
+    for(const i of eligible){
+      if(majority.includes(i))continue;
+      fits[i]=null;
+      const src=views[i].pellets;
+      if(src.length<4)continue;
+      const reg=fusion.register({colonies:slots},{colonies:src});
+      // A missing edge row biases cloud centering. In nearly stationary shots,
+      // require a strong consensus of short, consistent translations instead.
+      let shift;
+      if(!reg.accepted){
+        const offsets=[];
+        for(const q of src){
+          const slot=slots.find(p=>distance(p,q.x,q.y)<pitch*.34);
+          if(slot)offsets.push({x:slot.x-q.x,y:slot.y-q.y});
+        }
+        if(!offsets.length)continue;
+        shift={x:median(offsets.map(p=>p.x)),y:median(offsets.map(p=>p.y))};
+        if(offsets.filter(p=>distance(p,shift.x,shift.y)<pitch*.12).length<Math.max(6,.75*src.length))continue;
+      }
+      const stats=cloudStats(src),pairs=[],mapped=Array(target).fill(null),used=new Set();
+      for(const q of src){
+        const pt=shift?{x:q.x+shift.x,y:q.y+shift.y}:mapForward(q,stats,reg.matrix,dest);
+        slots.forEach((slot,k)=>{
+          const d=distance(slot,pt.x,pt.y);
+          if(d<pitch*.42)pairs.push({q,k,d});
+        });
+      }
+      for(const {q,k} of pairs.sort((a,b)=>a.d-b.d)){
+        if(mapped[k] || used.has(q))continue;
+        mapped[k]=q;used.add(q);
+      }
+      if(used.size>=Math.max(4,Math.min(target,src.length)*.5))fits[i]={cells:mapped,projected:true};
+    }
     for(let k=0;k<target;k++){
       const pts=fits.map(f=>f?.cells[k]||null);
       const p=pts[anchorIndex]||pts.find(Boolean);
@@ -455,14 +555,34 @@
       rows.push({...p,gridRow,gridCol,seq,id:'#'+seq,...summarize(pts.map(q=>q?.score??null)),
         viewRanks:pts.map(q=>q?.rank??null),viewWarnings:pts.map(q=>q?.warnings??null)});
     }
+    // Compare discarded detections in local pitch units relative to the closest
+    // occupied slot. Each view can contribute only one vote per location.
+    const clusters=[];
     const registrations=fits.map((f,i)=>{
-      if(!f)return excluded;
+      if(!f)return eligible.includes(i)?{accepted:false,count:0,reason:'阵列配准失败'}:excluded;
       const pellets=views[i].pellets,extra=pellets.filter(p=>!f.cells.includes(p));
-      for(const p of extra)autoPruned.push({...p,viewIndex:i});
+      const spacing=pitchOf(f.cells.filter(Boolean));
+      for(const p of extra){
+        autoPruned.push({...p,viewIndex:i});
+        if(!spacing)continue;
+        let best=Infinity,pos;
+        f.cells.forEach((q,k)=>{
+          if(!q)return;
+          const d=distance(q,p.x,p.y);
+          if(d>=best)return;
+          best=d;
+          pos={x:k%cols+(p.x-q.x)/spacing,y:Math.floor(k/cols)+(p.y-q.y)/spacing};
+        });
+        let cluster=clusters.find(c=>distance(c,pos.x,pos.y)<.28);
+        if(!cluster){cluster={...pos,frames:new Set()};clusters.push(cluster);}
+        cluster.frames.add(i);
+      }
       return {accepted:true,anchor:i===anchorIndex,total:pellets.length,count:pellets.length-extra.length,
-        autoPruned:extra.length,autoPrunedRanks:extra.map(p=>p.rank),unmatchedRanks:extra.map(p=>p.rank),grid:true,rescued:0,added:0};
+        autoPruned:extra.length,autoPrunedRanks:extra.map(p=>p.rank),unmatchedRanks:extra.map(p=>p.rank),grid:true,projected:!!f.projected,rescued:0,added:0};
     });
-    return {rows:rank(rows),anchorIndex,registrations,autoPruned,quarantined:[]};
+    const accepted=registrations.filter(r=>r.accepted).length;
+    const lostSupport=clusters.filter(c=>accepted>=3 && c.frames.size>=accepted*.75).length;
+    return {rows:rank(rows),anchorIndex,registrations,autoPruned,quarantined:[],lostSupport};
   }
   function trimExcess(rows,target,accepted){
     const removed=[];
@@ -482,7 +602,7 @@
         const links=ds.reduce((s,d)=>s+Math.max(0,1-Math.abs(1-d)*3),0);
         const rf=Math.min(1,(rowSize.get(i)||1)/medRow),cf=Math.min(1,(colSize.get(i)||1)/medCol);
         const gridBonus=Math.max(rf,cf)+((rf+cf)/2);
-        return links+gridBonus+2*(p.views||1)/Math.max(1,accepted)-Math.abs(Math.log(radiusOf(p)/typical))-
+        return (accepted>=3 && p.views>=accepted*.75?100:0)+links+gridBonus+2*(p.views||1)/Math.max(1,accepted)-Math.abs(Math.log(radiusOf(p)/typical))-
           (p.glare||0)-Math.max(0,(p.b?p.a/p.b:1)-1.5);
       });
       removed.push(...rows.splice(quality.indexOf(Math.min(...quality)),1));
@@ -606,7 +726,8 @@
       (reg.autoPrunedRanks??=[]).push(rank);
     });
     const ordered=spatialOrder(cleanRows,orderMode).map(p=>({...p,id:'#'+p.seq}));
-    return {rows:rank(ordered),registrations,anchorIndex:anchorIdx,quarantined,autoPruned};
+    const lostSupport=autoPruned.filter(p=>accepted>=3 && p.views>=accepted*.75).length;
+    return {lostSupport,fallback:expectedCount>0,rows:rank(ordered),registrations,anchorIndex:anchorIdx,quarantined,autoPruned};
   }
   function fuse(views,options={}){
     if(options?.peer)return fusePeer(views,options.orderMode||'row',options.expectedCount||0);

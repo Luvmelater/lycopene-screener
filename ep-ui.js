@@ -66,6 +66,25 @@
   };
   let labels=[];
 
+  function rackWarnings(){
+    if(!batch.rows.length)return '';
+    const warnings=[];
+    if(batch.fallback)warnings.push('阵列未形成多数，已用通用融合，请核对管位');
+    const lost=batch.lostSupport;
+    if(lost)warnings.push('剔除 '+lost+' 个高支持度点，请撤销自动剔除复核');
+    for(const [key,name,mode] of [['gridRow','行','row'],['gridCol','列','col']]){
+      const counts=[];
+      for(const p of batch.rows)counts[p[key]-1]=(counts[p[key]-1]||0)+1;
+      if(counts.length<2)continue;
+      const typical=counts.slice().sort((a,b)=>a-b)[Math.floor(counts.length/2)];
+      const uneven=Array.from(counts,(n,i)=>n!==typical && (i<counts.length-1 || n>typical || groupMode===mode)?
+        '第 '+(i+1)+' '+name+' '+(n||0)+' 管':'').filter(Boolean);
+      if(uneven.length)warnings.push(name+'管数不均（'+uneven.join('、')+'），请复核分组');
+    }
+    const noisy=batch.rows.filter(p=>p.outlierFrames?.length);
+    if(noisy.length)warnings.push('跨帧跳变 '+noisy.map(p=>p.id).join('、'));
+    return warnings.length?' ⚠ '+warnings.join('；'):'';
+  }
   function controls(){
     const pending=single.queue.pending.length,pts=activePoints(),cal=current()?.calibration?.patches;
     for(const id of ['epSingle','epBatch','epOpen','epShoot','epCamera','epClear','epUndo','epFinish',
@@ -106,8 +125,9 @@
       batch.rows.length===expected?(removed?'✓ 已匹配预设 '+expected+' 管（各图共剔除 '+removed+' 个观测点，橙色虚线 ×）':'✓ 已匹配预设 '+expected+' 管'):
       batch.rows.length<expected?'⚠ 预设 '+expected+' 管，当前融合 '+batch.rows.length+' 管（少 '+(expected-batch.rows.length)+' 管）':
       '⚠ 预设 '+expected+' 管，当前融合 '+batch.rows.length+' 管（多 '+(batch.rows.length-expected)+' 管）';
-    $('epExpectedHint').setAttribute('data-warn',String(many && expected>0 && batch.views.length>0 && !batch.review && batch.rows.length!==expected));
-    set('epExpectedHint',expHint);
+    const warning=many?rackWarnings():'';
+    $('epExpectedHint').setAttribute('data-warn',String(!!warning || many && expected>0 && batch.views.length>0 && !batch.review && batch.rows.length!==expected));
+    set('epExpectedHint',expHint+warning);
     $('epSettings').hidden=$('epLive').hidden=$('epCamera').hidden=many;
     $('epBatchInfo').hidden=!many;
     $('epFile').multiple=many;
@@ -252,6 +272,8 @@
         const missed=chosen.viewScores.map((v,i)=>v==null?'图 '+(i+1)+(batch.registrations[i]?.accepted?'（未匹配）':'（整图跳过）'):null).filter(Boolean);
         line(detail,'p','缺失 '+(total-chosen.views)+' 张：'+missed.join('、')).className='epWarn';
       }
+      if(many && chosen.outlierFrames?.length)
+        line(detail,'p','⚠ 跨帧跳变，请复核图 '+chosen.outlierFrames.join('、')+'，统计仍取中位数').className='epWarn';
       const parts=chosen.viewScores.map((v,i)=>{
         const info=many?chosen.viewWarnings[i]:chosen.readings[i].warnings;
         const value=v==null?(batch.registrations[i]?.accepted?'未匹配':'已跳过'):
@@ -264,7 +286,7 @@
       const button=line(table,'button','');
       button.className='epLine';button.setAttribute('aria-pressed',p===chosen);
       if(many && total>1 && p.views<total)button.dataset.missing='true';
-      for(const text of [p.rank,displayTube(p),score(p.score),p.views>1?score(p.spread):'—',p.views+'/'+(p.target??p.viewScores.length)])
+      for(const text of [p.rank,displayTube(p)+(many && p.outlierFrames?.length?' ⚠':''),score(p.score),p.views>1?score(p.spread):'—',p.views+'/'+(p.target??p.viewScores.length)])
         line(button,'span',text);
       button.onclick=()=>{state.selected=p.id;ranking();draw();button.focus?.({preventScroll:true});};
     }
@@ -272,12 +294,17 @@
       $('epView').textContent='';
       const status=batch.views.map((view,i)=>{
         const r=batch.registrations[i];
-        const miss=r?.accepted && r.total>r.count?'（未匹配 '+(r.total-r.count)+' 管）':'';
+        const unused=(r?.total||0)-(r?.count||0)-(r?.autoPruned||0)-(r?.quarantined||0);
+        const miss=r?.accepted && unused>0?'（未匹配候选 '+unused+' 个）':'';
         const pruned=r?.autoPruned?'（自动剔除误检 '+r.autoPruned+' 个）':'';
         const cal=view.calWarning?'（'+view.calWarning+'）':r?.quarantined?'（低支持隔离 '+r.quarantined+' 管）':'';
         const diff=expected>0 && view.pellets.length!==expected?(view.pellets.length>expected?'（多检 '+(view.pellets.length-expected)+'）':'（少 '+(expected-view.pellets.length)+'）'):'';
-        const label=total===1?'图 1 · '+view.pellets.length+' 管'+diff+pruned+cal:
-          '图 '+(i+1)+' · '+(r?.accepted?'检出 '+r.total+' / 匹配 '+r.count+' 管'+diff+pruned+miss:'跳过 · '+r?.reason)+cal;
+        const cards=['white','black','red'].filter(k=>view.calibration?.patches?.[k]).map(k=>({white:'白',black:'黑',red:'红'})[k]);
+        const cardStatus=view.calWarning || r?.reason?.includes('色卡')?'色卡异常':cards.length?'色卡已匹配 '+cards.join(''):'色卡未启用';
+        const missing=r?.accepted?batch.rows.filter(p=>p.viewScores[i]==null).length:0;
+        const label='图 '+(i+1)+' · 检出 '+view.pellets.length+
+          (r?.accepted?' / 匹配 '+r.count+' 管'+diff+pruned+miss+(r.projected?'（阵列配准）':''):' 管 · 跳过 · '+r?.reason)+
+          ' · '+cardStatus+cal+' · '+(r?.accepted?'纳入统计'+(missing?'（缺 '+missing+' 管）':''):'未纳入统计');
         const option=line($('epView'),'option',label);option.value=String(i);
         return label;
       });
@@ -357,7 +384,7 @@
     set('epRepTitle',groupMode?'同图重复（'+summary.rows.length+' 个样品 · '+batch.rows.length+' 管）':'多次重复散点柱状图（'+list.length+' 组 · '+summary.rows.length+' 管）');
     set('epRepSub',!groupMode && list.length<2?'再保存 1 组即可做重复统计检验':
       summary.controlSeq!=null?'已选 '+esc(summary.rows.find(r=>r.seq===summary.controlSeq)?.name||'#'+summary.controlSeq)+' 为对照（'+(summary.method==='paired'?'配对 t 检验':'Welch t 检验')+' · '+(adjust==='raw'?'原始 p':'BH 校正 q')+'）':'当前仅展示均值与离散点');
-    const designNote=groupMode?'仅独立重复适用 Welch 检验。':'按首组管位配对，请保持摆放方向。';
+    const designNote=groupMode?rackWarnings()+' 仅独立重复适用 Welch 检验。':'按首组管位配对，请保持摆放方向。';
     set('epRepNote',designNote+(adjust==='raw'?'当前不作多重校正，柱上星号与标红均依据原始 p < 0.05。' :'柱上依次为原始 p / BH q 星号，着色依据 BH q < 0.05。复核项见表格。'));
     const chips=$('epRepChips');chips.textContent='';
     if(!groupMode)list.forEach((item,idx)=>{
@@ -672,7 +699,7 @@
   }
   function commitBatch(views,index,frame,points=batch.points,{review=false}={}){
     const expected=review?0:expectedCount();
-    batch={...batch,views,index,points,frame,review,...ep.fuse(views,{peer:true,orderMode:$('epOrderMode').value||'row',expectedCount:expected})};
+    batch={...batch,views,index,points,frame,review,lostSupport:0,fallback:false,autoPruned:[],...ep.fuse(views,{peer:true,orderMode:$('epOrderMode').value||'row',expectedCount:expected})};
     if(groupMode)resetGroupSelection();
     const layout=!groupMode && rep.list[0]?.layout;
     const before=batch.rows.length;
