@@ -581,16 +581,77 @@
     return cells.map(escape).join(',');
   }
   function safeCellId(id){return /^[=+@-]/.test(String(id))?"'"+id:id;}
-  function csv(rows){
+  function csv(rows,labels={}){
     const count=rows.reduce((max,r)=>Math.max(max,r.views,r.viewScores.length),0);
     const header=['排名','管号','红度中位数','极差','有效次数','目标次数或总图数','缺失图','X','Y'];
     for(let i=1;i<=count;i++)header.push('第'+i+'次红度','第'+i+'次图内排名','第'+i+'次提示');
     const lines=rows.map(r=>{
-      const line=[r.rank,safeCellId(r.id),r.score,r.spread,r.views,r.target??r.viewScores.length,missingViews(r).join('、'),r.x,r.y];
+      const custom=typeof labels?.[r.seq]==='string'?labels[r.seq].trim():'';
+      const display=custom?custom+' ('+r.id+')':r.id;
+      const line=[r.rank,safeCellId(display),r.score,r.spread,r.views,r.target??r.viewScores.length,missingViews(r).join('、'),r.x,r.y];
       for(let i=0;i<count;i++)line.push(r.viewScores[i],r.viewRanks?.[i],(r.readings?.[i]?.warnings||r.viewWarnings?.[i])?.join('、'));
       return line;
     });
     return '\uFEFF'+[header,...lines].map(csvLine).join('\r\n');
+  }
+  const LABEL_DELIMS={
+    newline:{label:'换行',re:/\r?\n+/},
+    tab:{label:'制表符 (Tab)',re:/[\t\r\n]+/},
+    comma:{label:'逗号 (, / ，)',re:/[,，\r\n]+/},
+    dunhao:{label:'顿号 (、)',re:/[、\r\n]+/},
+    semi:{label:'分号 (; / ；)',re:/[;；\r\n]+/},
+    pipe:{label:'竖线 (|)',re:/[|\r\n]+/},
+    space:{label:'空格',re:/[\s\u3000]+/},
+    slash:{label:'斜杠 (/)',re:/[\/\r\n]+/},
+    underscore:{label:'下划线 (_)',re:/[_]+/},
+    hyphen:{label:'连字符 (-)',re:/[-]+/}
+  };
+  function detectLabelDelimiter(text){
+    const raw=String(text??'').trim();
+    if(!raw)return {key:null,label:'未输入',re:null};
+    const lines=raw.split(/\r?\n/).map(s=>s.trim()).filter(Boolean);
+    if(lines.length>=2){
+      const inlineSpecs=[
+        ['tab',/\t/g,'Tab + 换行'],
+        ['comma',/[,，]/g,'逗号 + 换行'],
+        ['dunhao',/、/g,'顿号 + 换行'],
+        ['semi',/[;；]/g,'分号 + 换行'],
+        ['pipe',/\|/g,'竖线 + 换行']
+      ];
+      for(const [key,probe,label] of inlineSpecs){
+        const hits=raw.match(probe)?.length||0;
+        if(hits>=lines.length)return {key,label,re:LABEL_DELIMS[key].re};
+      }
+      return {key:'newline',label:'换行',re:LABEL_DELIMS.newline.re};
+    }
+    const line=lines[0];
+    for(const key of ['tab','comma','dunhao','semi','pipe','space','slash']){
+      const spec=LABEL_DELIMS[key];
+      const parts=line.split(spec.re).map(s=>s.trim()).filter(Boolean);
+      if(parts.length>=2)return {key,label:spec.label,re:spec.re};
+    }
+    for(const key of ['underscore','hyphen']){
+      const spec=LABEL_DELIMS[key];
+      const parts=line.split(spec.re).map(s=>s.trim()).filter(Boolean);
+      if(parts.length>=3)return {key,label:spec.label,re:spec.re};
+    }
+    return {key:'single',label:'单个编号',re:null};
+  }
+  function parseBatchLabels(text,seqs=[],options={}){
+    const raw=String(text??'').trim();
+    if(!raw)return {delimiterKey:null,delimiterLabel:'未输入',items:[],assignments:[],overflow:0};
+    const mode=options.delimiter||'auto';
+    const picked=mode==='auto'?detectLabelDelimiter(raw):
+      (LABEL_DELIMS[mode]?{key:mode,...LABEL_DELIMS[mode]}:detectLabelDelimiter(raw));
+    const maxLen=Number.isFinite(options.maxLength)?options.maxLength:32;
+    const items=(picked.re?raw.split(picked.re):[raw]).map(s=>s.trim().slice(0,maxLen)).filter(Boolean);
+    const ordered=(seqs||[]).slice().sort((a,b)=>a-b);
+    const startSeq=Number.isFinite(Number(options.startSeq))?Math.max(1,Math.round(Number(options.startSeq))):1;
+    const startIdx=ordered.findIndex(s=>s>=startSeq);
+    const targetSeqs=startIdx>=0?ordered.slice(startIdx):[];
+    const assignments=items.slice(0,targetSeqs.length).map((name,i)=>({seq:targetSeqs[i],name}));
+    const overflow=Math.max(0,items.length-targetSeqs.length);
+    return {delimiterKey:picked.key,delimiterLabel:picked.label,items,assignments,overflow};
   }
   // Exact two-sided Student's t-test via regularized incomplete beta function.
   function lgamma(z){
@@ -715,7 +776,7 @@
     ]);
     return '\uFEFF'+[header,...lines].map(csvLine).join('\r\n');
   }
-  function bundle({rows,views,registrations,replicates,version}){
+  function bundle({rows,views,registrations,replicates,labels,version}){
     const entries=[];
     function record({raw,...item}){
       const file='ep-'+String(entries.length+1).padStart(4,'0')+'.png';
@@ -724,15 +785,15 @@
     }
     const report={app:'LycoScope',assetVersion:version,mode:views?'batch':'single',
       exportedAt:new Date().toISOString(),registrations,frames:views?.map(record),
-      replicates:replicates?.length?replicates:undefined,
+      replicates:replicates?.length?replicates:undefined,labels:labels&&Object.keys(labels).length?labels:undefined,
       tubes:rows.map(({readings,...r})=>({...r,readings:readings?.map(record)}))};
-    for(const [name,text] of [['report.csv',csv(rows)],['diagnostics.json',JSON.stringify(report)]]){
+    for(const [name,text] of [['report.csv',csv(rows,labels)],['diagnostics.json',JSON.stringify(report)]]){
       const bytes=new TextEncoder().encode(text);
       entries.push({name,blob:new Blob([bytes]),crc:session.crc32(bytes)});
     }
     return session.zip(entries);
   }
-  const api={sameMaterial,blackMax,alignReplicate,detect,calibrate,measure,fuse,queue,csv,bundle,syncPatches,autoPatches,missingViews,spatialOrder,chartStats,summarizeReplicates,replicateCsv};
+  const api={sameMaterial,blackMax,alignReplicate,detect,calibrate,measure,fuse,queue,csv,bundle,syncPatches,autoPatches,missingViews,spatialOrder,chartStats,summarizeReplicates,replicateCsv,detectLabelDelimiter,parseBatchLabels};
   if(node)module.exports=api;
   else globalThis.EPTubes=api;
 })();
