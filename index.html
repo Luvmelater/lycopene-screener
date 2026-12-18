@@ -1,16 +1,16 @@
 <!doctype html>
 <html lang="zh-CN">
 <head>
-<meta id="assetVersion" content="0b2a0c1713ad">
+<meta id="assetVersion" content="013a1eebb9a3">
 <meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
 <meta name="theme-color" content="#eff3f3"><title>LycoScope · 菌落筛选工作台</title>
 <link rel="manifest" href="./manifest.webmanifest">
 <link rel="icon" type="image/png" href="./icon-192.png">
 <link rel="apple-touch-icon" href="./icon-192.png">
-<link rel="stylesheet" href="./style.css?v=0b2a0c1713ad">
-<script src="./detector.js?v=0b2a0c1713ad" defer></script><script src="./fusion.js?v=0b2a0c1713ad" defer></script><script src="./demo.js?v=0b2a0c1713ad" defer></script><script src="./results.js?v=0b2a0c1713ad" defer></script><script src="./distribution.js?v=0b2a0c1713ad" defer></script><script src="./viewer.js?v=0b2a0c1713ad" defer></script><script src="./capture.js?v=0b2a0c1713ad" defer></script><script src="./session.js?v=0b2a0c1713ad" defer></script><script src="./app.js?v=0b2a0c1713ad" defer></script>
-<link rel="stylesheet" href="./ep.css?v=0b2a0c1713ad">
-<script src="./ep.js?v=0b2a0c1713ad" defer></script><script src="./ep-ui.js?v=0b2a0c1713ad" defer></script>
+<link rel="stylesheet" href="./style.css?v=013a1eebb9a3">
+<script src="./detector.js?v=013a1eebb9a3" defer></script><script src="./fusion.js?v=013a1eebb9a3" defer></script><script src="./demo.js?v=013a1eebb9a3" defer></script><script src="./results.js?v=013a1eebb9a3" defer></script><script src="./distribution.js?v=013a1eebb9a3" defer></script><script src="./viewer.js?v=013a1eebb9a3" defer></script><script src="./capture.js?v=013a1eebb9a3" defer></script><script src="./session.js?v=013a1eebb9a3" defer></script><script src="./app.js?v=013a1eebb9a3" defer></script>
+<link rel="stylesheet" href="./ep.css?v=013a1eebb9a3">
+<script src="./ep.js?v=013a1eebb9a3" defer></script><script src="./ep-ui.js?v=013a1eebb9a3" defer></script>
 </head>
 <body>
 <header class="topbar"><div class="navwrap">
@@ -240,6 +240,11 @@
             <option value="row" selected>按行（横着 1,2,3… 从上到下）</option>
             <option value="col">按列（竖着从上到下，从左到右）</option>
           </select>
+          <select id="epChartSort" aria-label="柱状图排序">
+            <option value="seq" selected>按摆放顺位</option>
+            <option value="desc">红度从高到低</option>
+            <option value="asc">红度从低到高</option>
+          </select>
           <select id="epLineMode" aria-label="参考虚线">
             <option value="both" selected>中位数 + 平均数</option>
             <option value="median">仅中位数</option>
@@ -297,6 +302,11 @@
           <select id="epRepErr" aria-label="误差棒类型">
             <option value="sd" selected>均值 ± SD</option>
             <option value="sem">均值 ± SEM</option>
+          </select>
+          <select id="epRepSort" aria-label="重复柱状图排序">
+            <option value="seq" selected>按默认顺序</option>
+            <option value="desc">红度从高到低</option>
+            <option value="asc">红度从低到高</option>
           </select>
           <button id="epRepCsv" class="btn"><i data-icon="file"></i>导出重复 CSV</button>
           <button id="epRepClear" class="textbtn">清空重复</button>

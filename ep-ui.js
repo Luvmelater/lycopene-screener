@@ -88,8 +88,8 @@
   function controls(){
     const pending=single.queue.pending.length,pts=activePoints(),cal=current()?.calibration?.patches;
     for(const id of ['epSingle','epBatch','epOpen','epShoot','epCamera','epClear','epUndo','epFinish',
-      'epView','epRemove','epAutoRef','epWhite','epBlack','epRed','epReset','epShare','epCsv','epMissingOnly','epRefSingle','epBadgeMode','epPruneMode','epRestorePruned','epOrderMode','epLineMode','epChartBatchName',
-      'epGroupMode','epGroupSize','epSaveRep','epRepControl','epRepMethod','epRepAdjust','epRepErr','epRepCsv','epRepClear','epRepBatchName','epBatchNameClose','epBatchNameStart','epBatchNameDelim','epBatchNameFill','epBatchNameReset'])$(id).disabled=busy;
+      'epView','epRemove','epAutoRef','epWhite','epBlack','epRed','epReset','epShare','epCsv','epMissingOnly','epRefSingle','epBadgeMode','epPruneMode','epRestorePruned','epOrderMode','epChartSort','epLineMode','epChartBatchName',
+      'epGroupMode','epGroupSize','epSaveRep','epRepControl','epRepMethod','epRepAdjust','epRepErr','epRepSort','epRepCsv','epRepClear','epRepBatchName','epBatchNameClose','epBatchNameStart','epBatchNameDelim','epBatchNameFill','epBatchNameReset'])$(id).disabled=busy;
     $('epBatchNameApply').disabled=busy || !$('epBatchNameInput').value.trim();
     $('epGrouping').hidden=!many;
     $('epGroupSizeBox').hidden=groupMode!=='block';
@@ -315,25 +315,38 @@
     controls();
     renderChart(ordered,chosen?.id);
   }
+  function sortChartItems(items,mode,valueOf){
+    const list=items.slice();
+    if(mode!=='desc' && mode!=='asc')return list;
+    const dir=mode==='desc'?-1:1;
+    return list.sort((a,b)=>{
+      const va=valueOf(a),vb=valueOf(b),fa=Number.isFinite(va),fb=Number.isFinite(vb);
+      if(fa!==fb)return fa?-1:1;
+      if(fa && va!==vb)return (va-vb)*dir;
+      return a.seq-b.seq;
+    });
+  }
   function renderChart(ordered,chosenId){
     const box=$('epChartBox');
     if(!many || !ordered?.length){box.hidden=true;$('epChartPlot').innerHTML='';$('epChartKey').innerHTML='';return;}
     box.hidden=false;
-    const pts=batch.views[batch.anchorIndex]?.points||{},lineMode=$('epLineMode').value||'both',st=ep.chartStats(ordered);
-    set('epChartTitle','按摆放顺位红度柱状图（'+ordered.length+' 管）');
+    const pts=batch.views[batch.anchorIndex]?.points||{},lineMode=$('epLineMode').value||'both',sortMode=$('epChartSort').value||'seq',st=ep.chartStats(ordered);
+    const plotted=sortChartItems(ordered,sortMode,p=>p.score);
+    const chartTitle=(sortMode==='desc'?'按红度从高到低柱状图':sortMode==='asc'?'按红度从低到高柱状图':'按摆放顺位红度柱状图')+'（'+plotted.length+' 管）';
+    set('epChartTitle',chartTitle);
     set('epChartCal',pts.red?'色卡已校准（红卡=100）':(pts.white||pts.black)?'黑白参考已校准':'未启用色卡校准');
-    const left=36,right=64,top=18,bottom=28,minSlot=ordered.length>30?16:22;
-    const vw=Math.max(560,ordered.length*minSlot+left+right),vh=196;
+    const left=36,right=64,top=18,bottom=28,minSlot=plotted.length>30?16:22;
+    const vw=Math.max(560,plotted.length*minSlot+left+right),vh=196;
     const pw=vw-left-right,ph=vh-top-bottom,yMax=Math.max(10,(st.max||0)*1.12);
     const yOf=v=>(top+ph*(1-Math.max(0,v)/yMax)).toFixed(1);
-    const slot=pw/ordered.length,barW=Math.max(6,Math.min(26,slot*.72));
+    const slot=pw/plotted.length,barW=Math.max(6,Math.min(26,slot*.72));
     const grid=[0,yMax/2,yMax].map(v=>`<line class="epChartGrid" x1="${left}" x2="${left+pw}" y1="${yOf(v)}" y2="${yOf(v)}"/><text class="epChartLabel" x="${left-4}" y="${Number(yOf(v))+4}" text-anchor="end">${v.toFixed(0)}</text>`).join('');
-    const bars=ordered.map((p,i)=>{
+    const bars=plotted.map((p,i)=>{
       const x=(left+(i+.5)*slot-barW/2).toFixed(1),y=yOf(p.score),h=Math.max(1,top+ph-Number(y)).toFixed(1);
       const custom=labelOf(p.seq),titleName=custom?'顺位 '+p.seq+' · '+esc(custom):'顺位 '+p.seq;
       return `<rect class="epBar" data-id="${p.id}" data-top="${p.rank<=3}" data-selected="${p.id===chosenId}" x="${x}" y="${y}" width="${barW.toFixed(1)}" height="${h}"><title>${titleName}（第${p.gridRow}行第${p.gridCol}列）· 红度 ${score(p.score)} · 总排名 #${p.rank}</title></rect>`;
     }).join('');
-    const xTicks=ordered.map((p,i)=>{
+    const xTicks=plotted.map((p,i)=>{
       const x=(left+(i+.5)*slot).toFixed(1),tickLabel=labelOf(p.seq)||p.seq;
       return `<text class="epChartLabel epChartSeq" x="${x}" y="${vh-7}" text-anchor="middle">${esc(tickLabel)}</text>`;
     }).join('');
@@ -343,7 +356,7 @@
     const ymeanText=(close && ymean<ym)?ymean-5:(close?ymean+10:ymean+4);
     const medLine=lineMode==='mean'?'':`<line class="epChartMedian" x1="${left}" x2="${left+pw}" y1="${ym.toFixed(1)}" y2="${ym.toFixed(1)}"/><text class="epChartMedianText" x="${left+pw+4}" y="${ymText.toFixed(1)}">中位 ${score(st.median)}</text>`;
     const meanLine=lineMode==='median'?'':`<line class="epChartMean" x1="${left}" x2="${left+pw}" y1="${ymean.toFixed(1)}" y2="${ymean.toFixed(1)}"/><text class="epChartMeanText" x="${left+pw+4}" y="${ymeanText.toFixed(1)}">均值 ${score(st.mean)}</text>`;
-    $('epChartPlot').innerHTML=`<svg viewBox="0 0 ${vw} ${vh}" width="${vw}" height="${vh}" role="img" aria-label="按摆放顺位绘制的红度柱状图，中位数 ${score(st.median)}，平均数 ${score(st.mean)}">${grid}${bars}<line class="epChartAxis" x1="${left}" x2="${left+pw}" y1="${top+ph}" y2="${top+ph}"/>${medLine}${meanLine}${xTicks}</svg>`;
+    $('epChartPlot').innerHTML=`<svg viewBox="0 0 ${vw} ${vh}" width="${vw}" height="${vh}" role="img" aria-label="${esc(chartTitle)}，中位数 ${score(st.median)}，平均数 ${score(st.mean)}">${grid}${bars}<line class="epChartAxis" x1="${left}" x2="${left+pw}" y1="${top+ph}" y2="${top+ph}"/>${medLine}${meanLine}${xTicks}</svg>`;
     const cur=ordered.find(o=>o.id===chosenId),curName=cur?labelOf(cur.seq):'';
     $('epChartKey').innerHTML=(cur?`<span class="epKeyItem">当前选中<b>${curName?esc(curName)+'（顺位 #'+cur.seq+'）':'顺位 #'+cur.seq}（${cur.gridRow}行${cur.gridCol}列）· 红度 ${score(cur.score)}</b></span>`:'')+
       `<span><span class="epKeyItem">中位数<b>${score(st.median)}</b></span>　<span class="epKeyItem">平均数<b>${score(st.mean)}</b></span>　<span class="epKeyItem">最高<b>${score(st.max)}</b></span>　<span class="epKeyItem">最低<b>${score(st.min)}</b></span></span>`;
@@ -405,11 +418,13 @@
     for(const r of summary.rows)addOpt(String(r.seq),r.name+(r.name==='#'+r.seq?'':'（#'+r.seq+'）')+' · 均值 '+score(r.mean));
     ctrlSel.value=summary.controlSeq!=null?String(summary.controlSeq):'';
     if(!summary.rows.length)return;
-    if(state.selectedSeq==null || !summary.rows.some(r=>r.seq===state.selectedSeq))state.selectedSeq=summary.rows[0].seq;
+    const repSort=$('epRepSort').value||'seq';
+    const plotRows=sortChartItems(summary.rows,repSort,r=>r.mean);
+    if(state.selectedSeq==null || !plotRows.some(r=>r.seq===state.selectedSeq))state.selectedSeq=plotRows[0].seq;
     const left=38,right=28,top=34,bottom=30,minSlot=56;
-    const vw=Math.max(560,summary.rows.length*minSlot+left+right),vh=230;
-    const pw=vw-left-right,ph=vh-top-bottom,slot=pw/summary.rows.length,barW=Math.max(8,Math.min(28,slot*.68));
-    const maxVal=summary.rows.reduce((m,r)=>Math.max(m,Number.isFinite(r.mean)?r.mean+errOf(r):0,...r.valid),0);
+    const vw=Math.max(560,plotRows.length*minSlot+left+right),vh=230;
+    const pw=vw-left-right,ph=vh-top-bottom,slot=pw/plotRows.length,barW=Math.max(8,Math.min(28,slot*.68));
+    const maxVal=plotRows.reduce((m,r)=>Math.max(m,Number.isFinite(r.mean)?r.mean+errOf(r):0,...r.valid),0);
     const yMax=Math.max(10,maxVal*1.2);
     const yOf=v=>(top+ph*(1-Math.max(0,v)/yMax)).toFixed(1);
     const grid=[0,yMax/2,yMax].map(v=>`<line class="epChartGrid" x1="${left}" x2="${left+pw}" y1="${yOf(v)}" y2="${yOf(v)}"/><text class="epChartLabel" x="${left-4}" y="${Number(yOf(v))+4}" text-anchor="end">${v.toFixed(0)}</text>`).join('');
@@ -417,7 +432,7 @@
       r.pairs!=null?'配对 n='+r.pairs:'',
       r.diagnostic || (r.p!=null?'原始 p='+fmtP(r.p)+' '+r.stars+' · BH q='+fmtP(r.q)+' '+r.qStars:'')
     ].filter(Boolean).join(' · ');
-    const svgBars=summary.rows.map((r,i)=>{
+    const svgBars=plotRows.map((r,i)=>{
       const cx=left+(i+.5)*slot,x=cx-barW/2,y=Number(yOf(r.mean||0)),h=Math.max(1,top+ph-y);
       const err=errOf(r)??0,eTop=Number(yOf((r.mean||0)+err)),eBot=Number(yOf(Math.max(0,(r.mean||0)-err)));
       const sigVal=adjust==='raw'?r.p:r.q;
@@ -452,7 +467,7 @@
       saveRepStorage();renderReplicates();
     };
     const tbody=$('epRepTable');tbody.textContent='';
-    for(const r of summary.rows){
+    for(const r of plotRows){
       const rowEl=document.createElement('div');
       rowEl.className='epRepLine epRepRow';
       rowEl.setAttribute('aria-pressed',r.seq===state.selectedSeq);
@@ -572,6 +587,7 @@
     if(many && batch.views.length){batch.selected=null;commitBatch(batch.views,batch.index,batch.frame);}
     else ranking();
   };
+  $('epChartSort').onchange=ranking;
   $('epLineMode').onchange=ranking;
   $('epChartPlot').onclick=event=>{
     const id=event.target?.dataset?.id||event.target?.getAttribute?.('data-id');
@@ -599,6 +615,7 @@
   $('epRepMethod').onchange=renderReplicates;
   $('epRepAdjust').onchange=renderReplicates;
   $('epRepErr').onchange=renderReplicates;
+  $('epRepSort').onchange=renderReplicates;
   $('epRepPlot').onclick=event=>{
     const seq=event.target?.dataset?.seq||event.target?.getAttribute?.('data-seq');
     if(!seq)return;
