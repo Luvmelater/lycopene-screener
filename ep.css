@@ -18,7 +18,7 @@
 #epStatus{background:var(--warm);color:var(--warn);padding:9px 14px;border-radius:9px;margin-bottom:10px;overflow-wrap:anywhere}
 .epStage{background:var(--stage);color:var(--stageInk);text-align:center;position:relative}
 #epCanvas{display:block;width:auto;height:auto;max-width:100%;max-height:57vh;margin:auto;cursor:crosshair}
-#epCanvas[data-prune=true]{cursor:not-allowed}
+#epCanvas[data-prune=true]{cursor:pointer}
 #epViews{flex-wrap:wrap;gap:6px}
 #epPruneMode[aria-pressed=true]{background:#ffe4e9;color:var(--red);font-weight:650}
 [data-theme=dark] #epPruneMode[aria-pressed=true]{background:#4c1d27;color:#fda4af}
@@ -165,3 +165,12 @@
 #epGroupPreview{max-height:8em;overflow:auto;overflow-wrap:anywhere}
 #epGroupPreview:not(:empty){margin-top:8px}
 #epRepRename[hidden]{display:none}
+.epHoverHint { color:var(--ink,#172e37); font-size:13px; padding:8px 0; min-height:2.5em; }
+.epTubeEdit { display:flex; flex-wrap:wrap; align-items:end; gap:8px; margin:12px 0; }
+.epTubeEdit[hidden] { display:none; }
+.epTubeEdit label { display:grid; gap:4px; font-size:13px; }
+.epTubeEdit input { min-height:44px; max-width:180px; }
+.epTubeEdit p { flex-basis:100%; margin:0; font-size:12px; color:var(--muted,#526871); }
+#epCorrectionList { display:grid; gap:6px; margin:8px 0; max-height:260px; overflow:auto; }
+#epCorrectionList button { text-align:left; min-height:44px; }
+#epCorrections summary { cursor:pointer; padding:10px 0; }

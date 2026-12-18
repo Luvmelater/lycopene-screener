@@ -1,16 +1,16 @@
 <!doctype html>
 <html lang="zh-CN">
 <head>
-<meta id="assetVersion" content="ad9136577834">
+<meta id="assetVersion" content="6d99c72d8164">
 <meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
 <meta name="theme-color" content="#eff3f3"><title>LycoScope · 菌落筛选工作台</title>
 <link rel="manifest" href="./manifest.webmanifest">
 <link rel="icon" type="image/png" href="./icon-192.png">
 <link rel="apple-touch-icon" href="./icon-192.png">
-<link rel="stylesheet" href="./style.css?v=ad9136577834">
-<script src="./detector.js?v=ad9136577834" defer></script><script src="./fusion.js?v=ad9136577834" defer></script><script src="./demo.js?v=ad9136577834" defer></script><script src="./results.js?v=ad9136577834" defer></script><script src="./distribution.js?v=ad9136577834" defer></script><script src="./viewer.js?v=ad9136577834" defer></script><script src="./capture.js?v=ad9136577834" defer></script><script src="./session.js?v=ad9136577834" defer></script><script src="./app.js?v=ad9136577834" defer></script>
-<link rel="stylesheet" href="./ep.css?v=ad9136577834">
-<script src="./ep.js?v=ad9136577834" defer></script><script src="./ep-ui.js?v=ad9136577834" defer></script>
+<link rel="stylesheet" href="./style.css?v=6d99c72d8164">
+<script src="./detector.js?v=6d99c72d8164" defer></script><script src="./fusion.js?v=6d99c72d8164" defer></script><script src="./demo.js?v=6d99c72d8164" defer></script><script src="./results.js?v=6d99c72d8164" defer></script><script src="./distribution.js?v=6d99c72d8164" defer></script><script src="./viewer.js?v=6d99c72d8164" defer></script><script src="./capture.js?v=6d99c72d8164" defer></script><script src="./session.js?v=6d99c72d8164" defer></script><script src="./app.js?v=6d99c72d8164" defer></script>
+<link rel="stylesheet" href="./ep.css?v=6d99c72d8164">
+<script src="./ep.js?v=6d99c72d8164" defer></script><script src="./ep-ui.js?v=6d99c72d8164" defer></script>
 </head>
 <body>
 <header class="topbar"><div class="navwrap">
@@ -205,7 +205,16 @@
       <section class="panel rightcol" aria-label="沉淀排名">
         <div class="panelhead"><h2><i data-icon="rank"></i>沉淀红度排名</h2><span class="count" id="epCount"></span></div>
         <div id="epMissingBar" hidden><span id="epMissingSummary"></span><button class="textbtn" id="epMissingOnly" aria-pressed="false">仅看缺图</button></div>
+        <p id="epHoverHint" class="epHoverHint" aria-live="polite">将鼠标移到圆圈查看目标；开启纠偏后可逐点删除或恢复。</p>
         <div id="epDetail" aria-live="polite"></div>
+        <div id="epTubeEdit" class="epTubeEdit" hidden>
+          <label>名称 / 编号<input id="epTubeName" maxlength="64" autocomplete="off" aria-label="当前管名称或编号"></label>
+          <button id="epTubeNameApply" class="textbtn" type="button">保存名称</button>
+          <label>摆放顺位<input id="epTubeOrder" type="number" min="1" step="1" aria-label="当前管摆放顺位"></label>
+          <button id="epTubeOrderApply" class="textbtn" type="button">互换顺位</button>
+          <p>输入已有顺位会交换两管，名称随管移动。分批模式同步更新已保存的重复组，同图模式单独编号。</p>
+        </div>
+        <details id="epCorrections" hidden><summary id="epCorrectionsSummary">逐点纠偏</summary><div id="epCorrectionList"></div></details>
         <div class="epLine epHead"><span>排名</span><span>管号</span><span>中位数</span><span>极差</span><span>次数</span></div>
         <div id="epRows"></div>
         <div class="exportbar">

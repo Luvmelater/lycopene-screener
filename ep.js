@@ -4,7 +4,7 @@
   const node=typeof module==='object' && module.exports;
   const fusion=node?require('./fusion'):globalThis.ColonyFusion;
   const session=node?require('./session'):globalThis.ColonySession;
-  const channels=[0,1,2],blackMax=60;
+  const channels=[0,1,2],blackMax=60,markerMax=78;
   const median=values=>{
     const sorted=values.slice().sort((a,b)=>a-b),n=sorted.length;
     return (sorted[(n-1)>>1]+sorted[n>>1])/2;
@@ -34,7 +34,7 @@
       if(points[key])patches[key]=samplePatch(frame,points[key]);
     }
     const black=patches.black?.rgb||[0,0,0],white=patches.white?.rgb;
-    if(!patchFits(black,'black'))throw Error('黑色参考过亮（当前 RGB '+fmt(black)+'，最亮通道需 ≤ '+blackMax+'），请点深黑色哑光纸或黑胶带');
+    if(!patchFits(black,'black'))throw Error('黑色参考过亮或偏灰（当前 RGB '+fmt(black)+'），请点深黑色哑光纸或黑胶带');
     if(white && channels.some(i=>white[i]-black[i]<65)){
       const gap=Math.min(...channels.map(i=>Math.round(white[i]-black[i])));
       throw Error('白色参考偏暗或与黑基准太近（当前 RGB '+fmt(white)+'，三通道差最小仅 '+gap+'，需 ≥ 65），请点纯白无字区');
@@ -51,7 +51,13 @@
   const colorDist=(a,b)=>Math.hypot(a[0]-b[0],a[1]-b[1],a[2]-b[2]);
   function patchFits(rgb,key){
     const chroma=Math.max(...rgb)-Math.min(...rgb);
-    if(key==='black')return Math.max(...rgb)<=blackMax && chroma<=35;
+    if(key==='black'){
+      if(Math.max(...rgb)<=blackMax)return chroma<=35;
+      // Lifted black ink can have a warmer red channel. Neutral mid-grey
+      // must not be subtracted as the black level of all three channels.
+      const [r,g,b]=rgb;
+      return r<=markerMax && r-g>=4 && r>=b && chroma<=16 && .2126*r+.7152*g+.0722*b<=68;
+    }
     if(key==='white')return Math.min(...rgb)>=165 && chroma<=35;
     return excess(rgb)>=15 && rgb[0]-rgb[2]>=12;
   }
@@ -96,7 +102,8 @@
     let bestX=cx,bestY=cy,bestScore=Infinity;
     function consider(x,y){
       const p=probePatch(frame,x,y,r,key);
-      if(!p || p.innerSpread>16 || p.outerSpread>24 || !sameMaterial(p.rgb,srcRgb,key,ctx))return;
+      const guidedInk=key==='black' && guide;
+      if(!p || p.innerSpread>(guidedInk?20:16) || p.outerSpread>(guidedInk?26:24) || !sameMaterial(p.rgb,srcRgb,key,ctx))return;
       const edge=Math.min(x,y,w-1-x,h-1-y);
       const drift=guide?Math.hypot(x-guide.x,y-guide.y):0;
       if(guide && drift>guide.limit)return;
@@ -130,16 +137,19 @@
     const {data,width:w,height:h}=frame,r=Math.max(2,Math.round(Math.min(w,h)*.012));
     const step=Math.max(3,Math.round(r*.6)),pad=Math.max(4,r+2);
     const nearPellet=(x,y)=>pellets.some(p=>distance(p,x,y)<=Math.max((p.a||r)*2.2,r*2.5));
-    function findBest(key,prefilter,strictFit,costFn,maxIn=16,maxOut=24){
+    function findBest(key,prefilter,strictFit,costFn,maxIn=16,maxOut=24,onCard=false){
       let bx=-1,by=-1,best=Infinity,bProbe=null;
       function consider(x,y){
-        if(nearPellet(x,y))return;
+        if(!onCard && nearPellet(x,y))return;
         const p=probePatch(frame,x,y,r,key);
         if(!p || !strictFit(p.rgb))return;
         const edge=Math.min(x,y,w-1-x,h-1-y);
         if((key==='white' && edge<2*r) || p.innerSpread>maxIn || p.outerSpread>maxOut)return;
         const sc=costFn(p,x,y)+(key==='red' ? .5:3)*Math.max(0,5-edge/r);
-        if(sc<best){best=sc;bx=x;by=y;bProbe=p;}
+        if(sc<best){
+          if(key==='black' && !patchFits(samplePatch(frame,{x:x/(w-1),y:y/(h-1)}).rgb,key))return;
+          best=sc;bx=x;by=y;bProbe=p;
+        }
       }
       for(let y=pad;y<=h-1-pad;y+=step)
         for(let x=pad;x<=w-1-pad;x+=step){
@@ -168,20 +178,20 @@
         whiteCost,12,18);
     }
     let black=findBest('black',
-      (R,G,B)=>Math.max(R,G,B)<=blackMax && Math.max(R,G,B)-Math.min(R,G,B)<=28,
-      c=>Math.max(...c)<=blackMax && chroma(c)<=25,
+      (R,G,B)=>Math.max(R,G,B)<=markerMax && Math.max(R,G,B)-Math.min(R,G,B)<=28,
+      c=>Math.max(...c)<=markerMax && chroma(c)<=25,
       p=>p.innerSpread+.6*p.outerSpread+.15*Math.max(...p.rgb));
     const blkG=black?black.rgb[1]:0;
     const red=findBest('red',
       (R,G,B)=>R>=110 && 100*(R-G)/R>=25 && R-B>=22,
       c=>c[0]>=120 && excess(c)>=30 && c[0]-c[2]>=30,
       p=>p.innerSpread+.6*p.outerSpread+Math.max(0,78-excess(p.rgb))*2+(p.rgb[0]>=252?8:0)+(p.rgb[1]-blkG<15?16:0)-.06*Math.min(40,Math.max(0,p.rgb[1]-blkG)));
-    if(white && red && black){
+    if(white && red){
       const span=Math.hypot((white.x-red.x)*w,(white.y-red.y)*h);
       const limit=Math.max(9*r,Math.min(.18*Math.min(w,h),1.65*span),span*.55);
-      black=findBest('black',
-        (R,G,B)=>Math.max(R,G,B)<=blackMax && Math.max(R,G,B)-Math.min(R,G,B)<=28,
-        c=>Math.max(...c)<=blackMax && chroma(c)<=25,
+      const nearby=findBest('black',
+        (R,G,B)=>Math.max(R,G,B)<=markerMax && Math.max(R,G,B)-Math.min(R,G,B)<=28,
+        c=>Math.max(...c)<=markerMax && chroma(c)<=25,
         (p,x,y)=>{
           const d=Math.min(...[white,red].map(q=>Math.hypot(x-q.x*(w-1),y-q.y*(h-1))));
           const across=Math.abs((x-white.x*(w-1))*(red.y-white.y)*h-(y-white.y*(h-1))*(red.x-white.x)*w)/Math.max(1,span);
@@ -194,7 +204,8 @@
             if(u>=0 && u<w && v>=0 && v<h && data[4*(v*w+u)+1]>p.rgb[1]+80)light++;
           }
           return 10*Math.max(0,7-light)+.08*Math.max(0,across-10*r)+.01*d+p.innerSpread+.6*p.outerSpread+.36*Math.max(...p.rgb)+.12*Math.max(0,d-limit);
-        });
+        },20,26,true);
+      black=nearby;
     }
     const out={};
     if(white)out.white=white;
@@ -315,7 +326,7 @@
     return {...shape,rgb,normalized,score,glare,warnings,pixels:clean.length};
   }
 
-  function detect(frame,points={},single=false){
+  function detect(frame,points={},single=false,expectedCount=0){
     const {data,width:w,height:h}=frame,side=Math.min(w,h);
     const calibration=calibrate(frame,points),{patches}=calibration;
     const reach=single ? .24*side:Math.max(w,h);
@@ -335,16 +346,13 @@
     const stretch=Math.max(...hi)<230 && Math.max(...lo)<40 &&
       Math.min(...hi)>150 && Math.max(...hi)-Math.min(...hi)>12;
     const factors=channels.map(i=>255/(hi[i]-lo[i]||1));
+    const detection={lo,factors,stretch,offset,minArea:Math.max(14,Math.round(side*side*.000035))};
     const mask=new Uint8Array(w*h),queue=new Int32Array((right-left)*(bottom-top));
     for(let y=top;y<bottom;y++)for(let x=left;x<right;x++){
       const i=y*w+x,k=i*4;
-      let r=data[k],g=data[k+1],b=data[k+2];
-      if(stretch){
-        r=(r-lo[0])*factors[0];g=(g-lo[1])*factors[1];b=(b-lo[2])*factors[2];
-      }
-      if(r>38 && (stretch?r-g>=13 && r-b>=11:r-g+offset>=14 && r-b>=12))mask[i]=1;
+      if(redPixel(data,k,detection))mask[i]=1;
     }
-    const hits=[],minArea=Math.max(14,Math.round(side*side*.000035));
+    const hits=[],{minArea}=detection;
     for(let y=top;y<bottom;y++)for(let x=left;x<right;x++){
       const i=y*w+x;
       if(!mask[i])continue;
@@ -359,9 +367,9 @@
       }
       if(n<minArea || n>side*side*(single ? .22:.04))continue;
       const e=ellipse(queue.subarray(0,n),w);
-      if(e.b<1.5 || e.a>e.b*2.6 || n<.41*Math.PI*e.a*e.b)continue;
+      if(!validShape(e,n))continue;
       if(single && distance(e,w/2,h/2)>.12*side)continue;
-      if(Object.values(patches).some(p=>distance(p,e.x,e.y)<=e.a+p.radius))continue;
+      if(overlapsPatch(e,patches))continue;
       const hit=measure(frame,e,calibration);
       if(hit)hits.push(hit);
     }
@@ -384,7 +392,52 @@
     }
     const pellets=single?hits.slice(0,1):hits;
     pellets.forEach((p,i)=>p.id=label(i+1));
-    return {width:w,height:h,calibration,pellets:rank(pellets)};
+    const view={width:w,height:h,calibration,pellets:rank(pellets)};
+    if(single)return view;
+    return withExpected({...view,detection},expectedCount,frame);
+  }
+  function redPixel(data,k,{stretch,lo,factors,offset}){
+    let r=data[k],g=data[k+1],b=data[k+2];
+    if(stretch){
+      r=(r-lo[0])*factors[0];g=(g-lo[1])*factors[1];b=(b-lo[2])*factors[2];
+    }
+    return r>38 && (stretch?r-g>=13 && r-b>=11:r-g+offset>=14 && r-b>=12);
+  }
+  const validShape=(e,n)=>e.b>=1.5 && e.a<=e.b*2.6 && n>=.41*Math.PI*e.a*e.b;
+  const overlapsPatch=(e,patches)=>Object.values(patches).some(p=>distance(p,e.x,e.y)<=e.a+p.radius);
+  // Base observations are independent of the preset. Request pixels lazily
+  // only when a confirmed internal gap actually needs a local measurement.
+  function withExpected(view,expectedCount,frame){
+    const {width:w,height:h,calibration,detection}=view;
+    const source=view.allPellets||view.pellets;
+    const hits=source.some(p=>p.gridRecovered)?rank(source.filter(p=>!p.gridRecovered)):source;
+    const fit=expectedCount?fitRack(hits,expectedCount):null;
+    const recovered=[];
+    if(fit && fit.cells.some((p,k)=>!p && k%fit.cols && k%fit.cols<fit.cols-1)){
+      if(!frame)return null;
+      const {data}=frame,{minArea}=detection;
+      const size=median(hits.map(p=>Math.sqrt(p.a*p.b)));
+      fit.cells.forEach((p,k)=>{
+        if(p)return;
+        const l=fit.lines[Math.floor(k/fit.cols)],c=k%fit.cols;
+        const left=l.cells[c-1],right=l.cells[c+1];
+        if(!left || !right)return;
+        const cx=(left.x+right.x)/2,cy=(left.y+right.y)/2,r=Math.min(l.dx*.38,size*2.5),indices=[];
+        for(let y=Math.max(0,Math.floor(cy-r));y<=Math.min(h-1,cy+r);y++)for(let x=Math.max(0,Math.floor(cx-r));x<=Math.min(w-1,cx+r);x++){
+          const i=y*w+x,j=4*i;
+          if(Math.hypot(x-cx,y-cy)<r && redPixel(data,j,detection))indices.push(i);
+        }
+        if(indices.length<minArea || indices.length>Math.min(w,h)**2*.04)return;
+        const e=ellipse(indices,w);
+        const ratio=Math.sqrt(e.a*e.b)/size;
+        if(overlapsPatch(e,calibration.patches) || !validShape(e,indices.length) ||
+          ratio<.56 || ratio>1.9 || e.a>size*2.3 || distance(e,cx,cy)>l.dx*.35)return;
+        const hit=measure(frame,e,calibration);
+        if(hit)recovered.push({...hit,id:label(hits.length+recovered.length+1),gridRecovered:true});
+      });
+    }
+    const pellets=recovered.length?rank(hits.concat(recovered)):hits;
+    return {...view,pellets,...(view.allPellets?{allPellets:pellets}:{}),recoveryTarget:expectedCount};
   }
 
   function summarize(values){
@@ -406,63 +459,155 @@
   }
   // Fit rows independently: perspective changes both pitch and slope across a rack.
   // Evaluate factor pairs of the preset, never a fixed rack size or a colour cutoff.
+  const rackCache=new WeakMap(),ambiguousRack=Symbol('ambiguous rack');
+  // An unused neighbour one pitch beyond an endpoint creates two possible
+  // numberings. A complete extra column is also evidence of a short preset.
+  function hasExtension(rack,points,used){
+    const extra=points.filter(p=>!used.has(p));
+    if(!extra.length)return false;
+    for(const {cells,dx} of rack){
+      for(const edge of [0,cells.length-1]){
+        const a=cells[edge],b=cells[edge?edge-1:1];
+        if(a && b && extra.some(p=>distance(p,2*a.x-b.x,2*a.y-b.y)<dx*.32))return true;
+      }
+    }
+    return false;
+  }
   function fitRack(points,target){
+    let cache=rackCache.get(points);
+    if(cache?.has(target))return cache.get(target)===ambiguousRack?null:cache.get(target);
+    if(!cache){cache=new Map();rackCache.set(points,cache);}
+    const fit=fitRackUncached(points,target);
+    cache.set(target,fit);
+    return fit===ambiguousRack?null:fit;
+  }
+  function fitRackUncached(points,target){
     if(target<6 || points.length<target*.85 || points.length>target*2)return null;
     const pitch=pitchOf(points);
     if(!pitch)return null;
-    let best=null;
-    for(let cols=3;cols<=target/2;cols++){
+    const indices=new Map(points.map((p,i)=>[p,i]));
+    // Spatial buckets replace the all-points nearest search in every cell.
+    // Endpoint hypotheses are quadratic; local lookup has bounded rack density.
+    const buckets=new Map(),bucketSize=pitch*.6;
+    const minBX=Math.floor(Math.min(...points.map(p=>p.x))/bucketSize),maxBX=Math.floor(Math.max(...points.map(p=>p.x))/bucketSize),stride=maxBX-minBX+1;
+    const minBY=Math.floor(Math.min(...points.map(p=>p.y))/bucketSize),maxBY=Math.floor(Math.max(...points.map(p=>p.y))/bucketSize);
+    const bucketKey=(x,y)=>x-minBX+(y-minBY)*stride;
+    for(const p of points){const key=bucketKey(Math.floor(p.x/bucketSize),Math.floor(p.y/bucketSize));if(!buckets.has(key))buckets.set(key,[]);buckets.get(key).push(p);}
+    const near=(x0,y0,x1,y1)=>{
+      const out=[];
+      for(let y=Math.max(minBY,Math.floor(y0/bucketSize));y<=Math.min(maxBY,Math.floor(y1/bucketSize));y++)for(let x=Math.max(minBX,Math.floor(x0/bucketSize));x<=Math.min(maxBX,Math.floor(x1/bucketSize));x++)
+        for(const p of buckets.get(bucketKey(x,y))||[])if(p.x>=x0 && p.x<=x1 && p.y>=y0 && p.y<=y1)out.push(p);
+      return out;
+    };
+    const ys=points.map(p=>p.y).sort((a,b)=>a-b);
+    const maxRows=Math.ceil((ys[Math.floor(ys.length*.94)]-ys[Math.floor(ys.length*.06)])/pitch)+3;
+    let best=null,ambiguous=false;
+    for(let cols=2;cols<=target;cols++){
       if(target%cols)continue;
-      const height=target/cols,lines=[];
+      const height=target/cols,unique=new Map();
+      if(height>maxRows)continue;
       for(const a of points)for(const b of points){
         const dx=(b.x-a.x)/(cols-1),dy=(b.y-a.y)/(cols-1);
-        if(dx<pitch*.65 || dx>pitch*2.2 || Math.abs(dy)>dx*.6)continue;
-        for(const bend of [-.24,-.12,0,.12,.24]){
-          const cells=[],errors=[];
+        if(dx<pitch*.65 || dx>pitch*1.8 || Math.abs(dy)>dx*.6)continue;
+        // A bowed row in an oblique photograph is not a straight horizontal
+        // cluster. Seed its quadratic ordinate from middle detections. Scan
+        // each narrow strip once, rather than scanning every point per cell.
+        const span=b.x-a.x,curves=new Map([[0,0]]);
+        for(const p of near(a.x+.35*span,(a.y+b.y)/2-pitch*1.4,a.x+.65*span,(a.y+b.y)/2+pitch*1.4)){
+          const t=(p.x-a.x)/span;
+          if(t<.35 || t>.65)continue;
+          const bow=(p.y-a.y-t*(b.y-a.y))/(4*t*(1-t));
+          if(Math.abs(bow)<pitch*.8)curves.set(Math.round(bow/(pitch*.09)),bow);
+        }
+        for(const bow of curves.values()){
+          const strip=near(a.x-.025*span,Math.min(a.y,b.y)-Math.abs(bow)-dx*.34,b.x+.025*span,Math.max(a.y,b.y)+Math.abs(bow)+dx*.34).filter(p=>{
+            const t=(p.x-a.x)/span;
+            return Math.abs(p.y-a.y-t*(b.y-a.y)-bow*4*t*(1-t))<dx*.34;
+          });
+          if(strip.length<cols-1)continue;
+          for(const bend of [-.24,-.12,0,.12,.24]){
+          const cells=[],errors=[];let misses=0;
           for(let c=0;c<cols;c++){
             const t=c+bend*c*(cols-1-c)/(cols-1);
-            const x=a.x+t*dx,y=a.y+t*dy;
-            let hit=null,err=.34;
-            for(const p of points){
+            const u=t/(cols-1),x=a.x+t*dx,y=a.y+t*dy+bow*4*u*(1-u);
+            let hit=null,err=.42;
+            for(const p of strip){
               if(Math.abs(p.x-x)>=err*dx || Math.abs(p.y-y)>=err*dx)continue;
               const d=Math.hypot(p.x-x,p.y-y)/dx;
               if(d<err && !cells.includes(p)){err=d;hit=p;}
             }
             cells.push(hit);errors.push(err);
+            if(!hit && ++misses>1)break;
           }
+          if(cells.length!==cols)continue;
           const cost=errors.reduce((s,e)=>s+e*e,0)/cols;
-          if(cost<.035)lines.push({cells,cost,y:(a.y+b.y)/2,dx,dy,bend});
+          const key=cells.map(p=>p?indices.get(p):-1).join(',');
+          if(cost<.04 && cells.filter(Boolean).length>=cols-1 && (!unique.has(key)||cost<unique.get(key).cost)){
+            unique.set(key,{cells,cost,y:(a.y+b.y)/2+bow,dx,dy,bend,bow,origin:a});
+          }
+          }
         }
       }
       const used=new Set(),rack=[];
-      for(const line of lines.sort((a,b)=>a.cost-b.cost+.025*((a.dy/a.dx)**2-(b.dy/b.dx)**2))){
+      for(const line of [...unique.values()].sort((a,b)=>a.cells.filter(p=>!p).length-b.cells.filter(p=>!p).length || a.cost-b.cost)){
         if(line.cells.some(p=>used.has(p)))continue;
         if(rack.some(l=>Math.abs(l.y-line.y)<pitch*.5))continue;
         rack.push(line);
         line.cells.forEach(p=>{if(p)used.add(p);});
         if(rack.length===height)break;
       }
-      if(rack.length===height-1){
+      if(cols>2 && rack.length===height-1 && rack.length){
         const last=rack.slice().sort((a,b)=>b.y-a.y)[0];
         const tail=points.filter(p=>!used.has(p) && p.y>last.y+pitch*.5).sort((a,b)=>a.x-b.x);
         if(tail.length===cols-1 && tail.every((p,c)=>last.cells[c] && Math.abs(p.x-last.cells[c].x)<last.dx*.4 && p.y-last.cells[c].y<pitch*2))
-          rack.push({...last,y:median(tail.map(p=>p.y)),cells:[...tail,null],cost:.025});
+          rack.push({...last,y:median(tail.map(p=>p.y)),origin:tail[0],cells:[...tail,null],
+            dx:(tail[cols-2].x-tail[0].x)/(cols-2),dy:(tail[cols-2].y-tail[0].y)/(cols-2),bow:0,bend:0,cost:.025});
       }
       if(rack.length!==height)continue;
       rack.sort((a,b)=>a.y-b.y);
-      let cost=0;
+      let cost=0,previousShift;
       for(let i=0;i<height;i++){
         const l=rack[i];
         cost+=l.cost;
         if(!i)continue;
         const prev=rack[i-1];
-        const shift=Math.abs(l.cells[0].x-prev.cells[0].x)/l.dx;
-        cost+=shift*shift*.15+((l.dy-prev.dy)/l.dx)**2*.2;
+        const gap=l.y-prev.y;
+        if(gap<pitch*.45 || gap>pitch*2.8){cost=Infinity;break;}
+        // Perspective fans the edges apart smoothly. A one-column slip
+        // displaces both ends together or abruptly reverses the centre drift.
+        const left=(l.origin.x-prev.origin.x)/l.dx;
+        const right=left+(cols-1)*(l.dx-prev.dx)/l.dx;
+        const shift=(left+right)/2;
+        if(Math.max(Math.abs(left),Math.abs(right))>.68 || Math.abs(shift)>.52 ||
+          (previousShift!=null && Math.abs(shift-previousShift)>.43)){
+          ambiguous=true;cost=Infinity;break;
+        }
+        previousShift=shift;
+        cost+=((l.dx-prev.dx)/l.dx)**2*.03+((l.dy-prev.dy)/l.dx)**2*.03;
       }
-      if(cost/height<.03 && (!best || cost/height<best.cost))
+      if(cost/height<.035 && hasExtension(rack,points,new Set(rack.flatMap(l=>l.cells)))){
+        ambiguous=true;continue;
+      }
+      if(cost/height<.035 && (!best || cost/height<best.cost))
         best={cols,cost:cost/height,cells:rack.flatMap(l=>l.cells),lines:rack,aspect:median(points.map(p=>p.b?p.a/p.b:1))};
     }
-    return best;
+    return best||(ambiguous?ambiguousRack:null);
+  }
+  // Compare homologous slots after compensating for uniform translation.
+  // Near-stationary captures shifted by a whole pitch are indistinguishable
+  // from losing one edge column and gaining another.
+  function conflictingSlots(a,b){
+    const shifts=[],vertical=[];
+    for(let k=0;k<a.cells.length;k++){
+      const p=a.cells[k],q=b.cells[k];
+      if(!p || !q)continue;
+      const pitch=a.lines[Math.floor(k/a.cols)].dx;
+      shifts.push((p.x-q.x)/pitch);
+      vertical.push((p.y-q.y)/pitch);
+    }
+    const dx=median(shifts);
+    return Math.abs(dx)>.8 && Math.abs(dx-Math.round(dx))<.13 &&
+      shifts.filter((x,i)=>Math.abs(x-dx)<.07 && Math.abs(vertical[i])<.06).length>shifts.length*.9;
   }
   function refineCells(fits,views,eligible,target){
     const occupied=fits.map(f=>new Set(f?.cells));
@@ -473,7 +618,8 @@
         if(!p)continue;
         const {dx,dy,bend,cells}=f.lines[Math.floor(k/f.cols)];
         const c=k%f.cols,t=c+bend*c*(f.cols-1-c)/(f.cols-1);
-        const x=cells[0].x+t*dx,y=cells[0].y+t*dy;
+        const origin=f.lines[Math.floor(k/f.cols)].origin||cells[0],u=t/(f.cols-1);
+        const x=origin.x+t*dx,y=origin.y+t*dy+(f.lines[Math.floor(k/f.cols)].bow||0)*4*u*(1-u);
         const options=views[i].pellets.filter(q=>q===p ||
           (!occupied[i].has(q) && distance(q,x,y)<.32*dx));
         choices.push({i,options:options.map(q=>({q,u:(q.x-x)/dx,v:(q.y-y)/dx}))});
@@ -493,7 +639,11 @@
     }
   }
   function fuseRack(views,eligible,excluded,target,mode){
-    const fits=views.map((v,i)=>eligible.includes(i)?fitRack(v.pellets,target):null);
+    // Refinement is per fusion; never mutate cached per-frame geometry.
+    const fits=views.map((v,i)=>{
+      const f=eligible.includes(i)?fitRack(v.pellets,target):null;
+      return f?{...f,cells:f.cells.slice()}:null;
+    });
     const votes=new Map();
     for(const i of eligible){
       const f=fits[i];
@@ -503,6 +653,10 @@
     }
     const majority=[...votes.values()].find(ids=>ids.length>eligible.length/2);
     if(!majority)return null;
+    if(eligible.some(i=>rackCache.get(views[i].pellets)?.get(target)===ambiguousRack))return null;
+    for(let j=1;j<majority.length;j++)for(let k=0;k<j;k++){
+      if(conflictingSlots(fits[majority[k]],fits[majority[j]]))return null;
+    }
     refineCells(fits,views,majority,target);
     const anchorIndex=majority.reduce((a,b)=>fits[a].cost<=fits[b].cost?a:b);
     const {cols,cells,lines}=fits[anchorIndex],rows=[],autoPruned=[];
@@ -510,7 +664,8 @@
     const slots=cells.map((p,k)=>{
       if(p)return p;
       const l=lines[Math.floor(k/cols)],c=k%cols,t=c+l.bend*c*(cols-1-c)/(cols-1);
-      return {x:l.cells[0].x+t*l.dx,y:l.cells[0].y+t*l.dy};
+      const origin=l.origin||l.cells[0],u=t/(cols-1);
+      return {x:origin.x+t*l.dx,y:origin.y+t*l.dy+(l.bow||0)*4*u*(1-u)};
     });
     const pitch=pitchOf(slots),dest=cloudStats(slots);
     for(const i of eligible){
@@ -563,7 +718,7 @@
       const pellets=views[i].pellets,extra=pellets.filter(p=>!f.cells.includes(p));
       const spacing=pitchOf(f.cells.filter(Boolean));
       for(const p of extra){
-        autoPruned.push({...p,viewIndex:i});
+        const discarded={...p,viewIndex:i};autoPruned.push(discarded);
         if(!spacing)continue;
         let best=Infinity,pos;
         f.cells.forEach((q,k)=>{
@@ -573,8 +728,9 @@
           best=d;
           pos={x:k%cols+(p.x-q.x)/spacing,y:Math.floor(k/cols)+(p.y-q.y)/spacing};
         });
-        let cluster=clusters.find(c=>distance(c,pos.x,pos.y)<.28);
-        if(!cluster){cluster={...pos,frames:new Set()};clusters.push(cluster);}
+        let cluster=clusters.find(c=>!c.frames.has(i) && distance(c,pos.x,pos.y)<.28);
+        if(!cluster){cluster={...pos,seq:target+clusters.length+1,frames:new Set()};clusters.push(cluster);}
+        discarded.clusterSeq=cluster.seq;
         cluster.frames.add(i);
       }
       return {accepted:true,anchor:i===anchorIndex,total:pellets.length,count:pellets.length-extra.length,
@@ -582,7 +738,13 @@
     });
     const accepted=registrations.filter(r=>r.accepted).length;
     const lostSupport=clusters.filter(c=>accepted>=3 && c.frames.size>=accepted*.75).length;
-    return {rows:rank(rows),anchorIndex,registrations,autoPruned,quarantined:[],lostSupport};
+    const minSupport=accepted<3?1:Math.ceil(accepted/2),quarantined=rows.filter(p=>p.views<minSupport);
+    for(const p of quarantined)p.viewRanks.forEach((n,i)=>{
+      if(n==null)return;
+      registrations[i].unmatchedRanks.push(n);registrations[i].quarantined=(registrations[i].quarantined||0)+1;
+      registrations[i].count--;
+    });
+    return {slotCount:target,rows:rank(rows.filter(p=>p.views>=minSupport)),anchorIndex,registrations,autoPruned,quarantined,lostSupport};
   }
   function trimExcess(rows,target,accepted){
     const removed=[];
@@ -611,12 +773,16 @@
   }
   function chooseAnchor(views,expectedCount=0){
     const target=Number.isSafeInteger(expectedCount) && expectedCount>0?expectedCount:(views.length?median(views.map(v=>v.pellets.length)):0);
+    // A bad preset must not trigger a quadratic all-pairs registration
+    // scan. Probe representative frames, then register every frame to the
+    // winning anchor in fusePeer as usual.
+    const probes=views.length<=12?views.map((_,i)=>i):[0,Math.floor(views.length/2),views.length-1];
     let bestIdx=0,bestKey=[-1,-Infinity,-1,-Infinity];
     for(let i=0;i<views.length;i++){
       const pi=views[i].pellets;
       let regSum=0;
-      if(pi.length>=6)for(let j=0;j<views.length;j++){
-        if(i!==j && views[j].pellets.length>=6 && fusion.register({colonies:pi},{colonies:views[j].pellets}).accepted)regSum++;
+      if(pi.length>=6)for(const j of probes){
+        if(i===j || (views[j].pellets.length>=6 && fusion.register({colonies:pi},{colonies:views[j].pellets}).accepted))regSum++;
       }
       const glare=pi.length?median(pi.map(p=>p.glare||0)):1;
       const key=[regSum,-Math.abs(pi.length-target),pi.length,-glare];
@@ -786,6 +952,67 @@
     return {confirm,finish,undo,next,get pending(){return pending.slice();},get rows(){return rank(saved.slice());}};
   }
 
+  // Apply per-observation decisions to cached correspondences. No decoding,
+  // detection, patch tracking or registration is performed on this path.
+  function correctFusion(base,views){
+    // rank on a detection is an immutable matching key. Only viewRanks in
+    // the public rows are dense ranks among the surviving observations.
+    const matches=(p,list)=>list?.some(q=>distance(p,q.x,q.y)<=q.r);
+    const active=views.map((v,i)=>{
+      const points=new Map();
+      if(base.registrations[i]?.accepted){
+        for(const p of v.allPellets||v.pellets)if(!matches(p,v.pruned))
+          points.set(p.rank,{p,forced:!!matches(p,v.kept)});
+      }
+      return points;
+    });
+    const count=active.filter(m=>m.size).length,minSupport=count<3?1:Math.ceil(count/2);
+    const rows=[],quarantined=[],autoPruned=[],used=views.map(()=>new Set());
+    const empty=()=>views.map(()=>null);
+    const candidates=[...base.rows,...(base.quarantined||[])];
+    let next=Math.max(base.slotCount||0,...candidates.map(p=>p.seq||0));
+    // Reserve IDs even for hidden candidates. Never allocate from the maximum
+    // visible number, which changes with each deletion and restoration.
+    const extras=new Map();
+    for(const p of base.autoPruned||[]){
+      const seq=p.clusterSeq||++next;
+      if(!extras.has(seq))extras.set(seq,{...p,seq,viewRanks:empty()});
+      const r=extras.get(seq);
+      if(p.viewIndex!=null)r.viewRanks[p.viewIndex]=p.rank;
+      else r.viewRanks=p.viewRanks.slice();
+    }
+    for(const r of [...candidates,...extras.values()]){
+      const extra=extras.get(r.seq)===r;
+      const sourceRanks=empty(),viewScores=empty(),viewWarnings=empty(),pending=empty();
+      let manualKeep=false;
+      r.viewRanks.forEach((n,i)=>{
+        const hit=active[i].get(n);
+        if(!hit)return;
+        if(extra && !hit.forced){pending[i]=n;return;}
+        sourceRanks[i]=n;viewScores[i]=hit.p.score;viewWarnings[i]=hit.p.warnings;
+        manualKeep ||= hit.forced;
+      });
+      if(pending.some(n=>n!=null))autoPruned.push({...r,viewRanks:pending});
+      const seq=r.seq||++next;
+      if(!sourceRanks.some(n=>n!=null))continue;
+      const row={...r,...summarize(viewScores),sourceRanks,viewRanks:sourceRanks.slice(),viewWarnings,manualKeep};
+      if(!manualKeep && row.views<minSupport){quarantined.push(row);continue;}
+      rows.push({...row,seq,id:'#'+seq});
+      sourceRanks.forEach((n,i)=>{if(n!=null)used[i].add(n);});
+    }
+    const ranks=used.map(set=>new Map([...set].sort((a,b)=>a-b).map((n,i)=>[n,i+1])));
+    for(const row of rows)row.viewRanks=row.sourceRanks.map((n,i)=>ranks[i].get(n)??null);
+    const registrations=base.registrations.map((r,i)=>{
+      if(!r.accepted)return r;
+      const unmatchedRanks=[...active[i].keys()].filter(n=>!used[i].has(n));
+      const pruned=autoPruned.map(p=>p.viewRanks[i]).filter(n=>n!=null);
+      return {...r,accepted:active[i].size>0,reason:active[i].size?r.reason:'本图已无有效观测',
+        total:active[i].size,count:used[i].size,unmatchedRanks,autoPruned:pruned.length,autoPrunedRanks:pruned,
+        quarantined:quarantined.filter(p=>p.viewRanks[i]!=null).length};
+    });
+    return {...base,rows:rank(rows),autoPruned,quarantined,registrations};
+  }
+
   function missingViews(row){
     if(row.readings)return [];
     return row.viewScores.map((v,i)=>v==null?'图'+(i+1):null).filter(Boolean);
@@ -811,6 +1038,12 @@
   function spatialOrder(rows,mode='row'){
     if(!rows?.length)return [];
     if(rows.length===1)return [{...rows[0],seq:1,gridRow:1,gridCol:1}];
+    const fit=rows.length>=12?fitRack(rows,rows.length):null;
+    if(fit && fit.cells.every(Boolean)){
+      const height=rows.length/fit.cols;
+      return fit.cells.map((p,k)=>({...p,gridRow:1+Math.floor(k/fit.cols),gridCol:1+k%fit.cols,
+        seq:mode==='row'?k+1:(k%fit.cols)*height+1+Math.floor(k/fit.cols)})).sort((a,b)=>a.seq-b.seq);
+    }
     const pitch=pitchOf(rows)||1;
     const theta=rackTheta(rows,pitch),cs=Math.cos(theta),sn=Math.sin(theta);
     const pts=rows.map(r=>({row:r,u:r.x*cs+r.y*sn,v:-r.x*sn+r.y*cs}));
@@ -827,6 +1060,7 @@
   // slot. For symmetric racks require the same orientation in the frame.
   function alignReplicate(template,items){
     if(!template?.length)return items;
+    checkSeq(template);checkSeq(items);
     if(!items.length || !template.concat(items).every(p=>Number.isFinite(p.x)&&Number.isFinite(p.y)))return null;
     const reg=fusion.register({colonies:template},{colonies:items});
     const pitch=pitchOf(template)||12;
@@ -881,7 +1115,21 @@
     return cells.map(escape).join(',');
   }
   function safeCellId(id){return /^[=+@-]/.test(String(id))?"'"+id:id;}
+  function checkSeq(rows){
+    const seen=new Set();
+    for(const {seq} of rows){
+      if(!Number.isSafeInteger(seq) || seq<1 || seen.has(seq))throw Error('管位顺位缺失或重复，请核对布局。');
+      seen.add(seq);
+    }
+  }
+  function checkReplicates(list){
+    for(const r of list){
+      checkSeq(r.items||[]);
+      if(r.layout)checkSeq(r.layout);
+    }
+  }
   function csv(rows,labels={}){
+    if(rows.some(p=>p.seq!=null))checkSeq(rows);
     const count=rows.reduce((max,r)=>Math.max(max,r.views,r.viewScores.length),0);
     const header=['排名','管号','红度中位数','极差','有效次数','目标次数或总图数','缺失图','X','Y'];
     for(let i=1;i<=count;i++)header.push('第'+i+'次红度','第'+i+'次图内排名','第'+i+'次提示');
@@ -1060,6 +1308,7 @@
   }
   function summarizeReplicates(replicates,options={}){
     // Older callers may provide grid positions without image coordinates.
+    checkReplicates(replicates||[]);
     const first=replicates?.[0]?.items||[];
     const gridKey=p=>p.gridRow+','+p.gridCol;
     const grid=new Map(first.map(p=>[gridKey(p),p.seq]));
@@ -1069,6 +1318,7 @@
       return {...rep,items:rep.items.filter(p=>grid.has(gridKey(p))).map(p=>({...p,seq:grid.get(gridKey(p))}))};
     });
     const method=options.method==='paired'?'paired':'welch',labelsMap=options.labels||{};
+    for(const r of reps)checkSeq(r.items||[]);
     const repRanks=reps.map(batchRanks);
     const seqSet=new Set();
     for(const rep of reps)for(const item of rep.items||[])seqSet.add(item.seq);
@@ -1098,20 +1348,26 @@
     return {replicates:reps,rows,controlSeq:ctrl?ctrl.seq:null,method,maxTop,maxRank,batchCounts};
   }
   // Transpose physical tubes into replicate columns only after view fusion.
-  function summarizeTubes(rows,{mode,size,labels={},controlSeq=null}={}){
+  function summarizeTubes(rows,{mode,size,labels={},controlSeq=null,controlName}={}){
     if(mode==='block' && (!Number.isSafeInteger(size)||size<1))throw Error('每组管数须为正整数');
-    const groups=new Map(),columns=[],names={};
+    checkSeq(rows);
+    const groups=new Map(),columns=[],names={},unassigned=[];
+
     for(const [i,p] of [...rows].sort((a,b)=>a.seq-b.seq).entries()){
+      if((mode==='row' && !Number.isInteger(p.gridRow)) || (mode==='col' && !Number.isInteger(p.gridCol))){
+        unassigned.push(p.seq);continue;
+      }
       const name=mode==='row'?'第 '+p.gridRow+' 行':mode==='col'?'第 '+p.gridCol+' 列':
         mode==='block'?'样品 '+(1+Math.floor(i/size)):String(labels[p.seq]||'').trim();
       if(!name)throw Error('请用「批量改编号」为每管命名，例如 WT,WT,A,A。缺少 #'+p.seq);
-      if(!groups.has(name))groups.set(name,{seq:groups.size+1,tubes:[]});
+      if(!groups.has(name))groups.set(name,{seq:mode==='row'?p.gridRow:mode==='col'?p.gridCol:groups.size+1,tubes:[]});
       const {seq,tubes}=groups.get(name),k=tubes.length;
       names[seq]=name;
       tubes.push(p.seq);
       if(!columns[k])columns[k]={name:'组内第 '+(k+1)+' 管',items:[]};
       columns[k].items.push({seq,score:p.score,tubeSeq:p.seq});
     }
+    if(mode==='name' && controlName!=null)controlSeq=groups.get(controlName)?.seq??null;
     const result=summarizeReplicates(columns,{labels:names,controlSeq});
     const ctrl=result.rows.find(r=>r.isControl);
     for(const row of result.rows){
@@ -1119,10 +1375,11 @@
       row.tubes=groups.get(row.name).tubes;
       if(ctrl && !row.isControl && Math.min(ctrl.n,row.n)<2)row.diagnostic='每组至少需要两管';
     }
-    return {...result,groupMode:mode};
+    return {...result,groupMode:mode,unassigned};
   }
   function replicateCsv(summary,options={}){
     const reps=summary?.replicates||[],rows=summary?.rows||[],method=summary?.method==='paired'?'配对t检验':'Welch t检验';
+    checkSeq(rows);checkReplicates(reps);
     const byRank=options.metric==='rank' && !summary?.groupMode;
     const header=byRank
       ?['顺位','名称','行','列','平均名次','中位名次','标准差SD','标准误SEM','有效批次数','检验方法','对照顺位','名次均值差','t值','自由度','p值','q值(BH)','原始p显著性','BH q显著性','有效配对数','检验诊断',
@@ -1144,6 +1401,8 @@
     return '\uFEFF'+[header,...lines].map(csvLine).join('\r\n');
   }
   function bundle({rows,views,registrations,replicates,labels,version,grouped}){
+    if(views)checkSeq(rows);
+    checkReplicates(replicates||[]);
     const entries=[];
     function record({raw,...item}){
       const file='ep-'+String(entries.length+1).padStart(4,'0')+'.png';
@@ -1162,7 +1421,7 @@
     }
     return session.zip(entries);
   }
-  const api={sameMaterial,blackMax,alignReplicate,detect,calibrate,measure,fuse,queue,csv,bundle,syncPatches,autoPatches,missingViews,spatialOrder,chartStats,summarizeTubes,summarizeReplicates,replicateCsv,detectLabelDelimiter,parseBatchLabels};
+  const api={checkSeq,checkReplicates,withExpected,sameMaterial,blackMax,fitRack,correctFusion,alignReplicate,detect,calibrate,measure,fuse,queue,csv,bundle,syncPatches,autoPatches,missingViews,spatialOrder,chartStats,summarizeTubes,summarizeReplicates,replicateCsv,detectLabelDelimiter,parseBatchLabels};
   if(node)module.exports=api;
   else globalThis.EPTubes=api;
 })();
