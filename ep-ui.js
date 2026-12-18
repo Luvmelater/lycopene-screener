@@ -43,7 +43,7 @@
   const current=()=>many?batch.views[batch.index]:single.result;
   const reading=()=>single.result?.pellets[0];
   const visible=()=>!$('epWorkspace').hidden;
-  let groupMode='',groupSummary=null,groupState={controlSeq:null,selectedSeq:null},savedMethod;
+  let groupMode='',groupSummary=null,groupState={controlSeq:null,selectedSeq:null},savedMethod,savedMetric;
   const statsState=()=>groupMode?groupState:rep;
   const tubeLabels=()=>groupMode?(batch.groupLabels??={...rep.labels}):rep.labels;
   function resetGroupSelection(){groupState={controlSeq:null,selectedSeq:null};}
@@ -89,11 +89,11 @@
     const pending=single.queue.pending.length,pts=activePoints(),cal=current()?.calibration?.patches;
     for(const id of ['epSingle','epBatch','epOpen','epShoot','epCamera','epClear','epUndo','epFinish',
       'epView','epRemove','epAutoRef','epWhite','epBlack','epRed','epReset','epShare','epCsv','epMissingOnly','epRefSingle','epBadgeMode','epPruneMode','epRestorePruned','epOrderMode','epChartSort','epLineMode','epChartBatchName',
-      'epGroupMode','epGroupSize','epSaveRep','epRepControl','epRepMethod','epRepAdjust','epRepErr','epRepSort','epRepCsv','epRepClear','epRepBatchName','epBatchNameClose','epBatchNameStart','epBatchNameDelim','epBatchNameFill','epBatchNameReset'])$(id).disabled=busy;
+      'epGroupMode','epGroupSize','epSaveRep','epRepMetric','epRepControl','epRepMethod','epRepAdjust','epRepErr','epRepSort','epRepCsv','epRepClear','epRepBatchName','epBatchNameClose','epBatchNameStart','epBatchNameDelim','epBatchNameFill','epBatchNameReset'])$(id).disabled=busy;
     $('epBatchNameApply').disabled=busy || !$('epBatchNameInput').value.trim();
     $('epGrouping').hidden=!many;
     $('epGroupSizeBox').hidden=groupMode!=='block';
-    $('epRepMethod').disabled=busy || !!groupMode;
+    $('epRepMethod').disabled=$('epRepMetric').disabled=busy || !!groupMode;
     $('epRepClear').hidden=$('epRepRename').hidden=!!groupMode;
     if(!groupMode && rep.list[0]?.layout){
       $('epOrderMode').disabled=true;
@@ -393,12 +393,21 @@
     }
     box.hidden=false;
     const summary=groupSummary||repSummary(),errMode=$('epRepErr').value||'sd',adjust=$('epRepAdjust').value||'bh',fmtP=p=>p==null?'—':p<.0001?'<0.0001':p.toFixed(4);
+    const metric=groupMode?'score':($('epRepMetric').value||'score'),byRank=metric==='rank';
+    const statOf=r=>byRank?r.rankStats:r;
+    const rankNum=v=>Number.isFinite(v)?(Number.isInteger(v)?String(v):v.toFixed(1).replace(/\.0$/,'')):'—';
+    const fmtStat=(v,unit='')=>Number.isFinite(v)?v.toFixed(2)+unit:'—';
     const errOf=r=>groupMode && r.n<2?null:errMode==='sem'?(r.sem||0):(r.sd||0);
-    set('epRepTitle',groupMode?'同图重复（'+summary.rows.length+' 个样品 · '+batch.rows.length+' 管）':'多次重复散点柱状图（'+list.length+' 组 · '+summary.rows.length+' 管）');
+    set('epRepTitle',groupMode?'同图重复（'+summary.rows.length+' 个样品 · '+batch.rows.length+' 管）':
+      (byRank?'跨批次内排名散点柱状图（':'多次重复散点柱状图（')+list.length+' 批 · '+summary.rows.length+' 管）');
+    const metricTag=byRank?'各批次内名次（1=最红） · ':'';
     set('epRepSub',!groupMode && list.length<2?'再保存 1 组即可做重复统计检验':
-      summary.controlSeq!=null?'已选 '+esc(summary.rows.find(r=>r.seq===summary.controlSeq)?.name||'#'+summary.controlSeq)+' 为对照（'+(summary.method==='paired'?'配对 t 检验':'Welch t 检验')+' · '+(adjust==='raw'?'原始 p':'BH 校正 q')+'）':'当前仅展示均值与离散点');
-    const designNote=groupMode?rackWarnings()+' 仅独立重复适用 Welch 检验。':'按首组管位配对，请保持摆放方向。';
-    set('epRepNote',designNote+(adjust==='raw'?'当前不作多重校正，柱上星号与标红均依据原始 p < 0.05。' :'柱上依次为原始 p / BH q 星号，着色依据 BH q < 0.05。复核项见表格。'));
+      summary.controlSeq!=null?'已选 '+esc(summary.rows.find(r=>r.seq===summary.controlSeq)?.name||'#'+summary.controlSeq)+' 为对照（'+metricTag+(summary.method==='paired'?'配对 t 检验':'Welch t 检验')+' · '+(adjust==='raw'?'原始 p':'BH 校正 q')+'）':'当前仅展示'+(byRank?'跨批名次均值与各批离散点':'均值与离散点'));
+    const countSet=new Set((summary.batchCounts||[]).filter(n=>n>0));
+    const countWarn=byRank && countSet.size>1?' ⚠ 各批有效管数不同（'+(summary.batchCounts||[]).join('/')+' 管），名次按各批实际管数排。':'';
+    const designNote=groupMode?rackWarnings()+' 仅独立重复适用 Welch 检验。':
+      byRank?'按各批次内部红度排序（第 1 名 = 该批最红，越靠前柱越高），可消除培养时间差异导致的基线漂移。'+countWarn:'按首组管位配对，请保持摆放方向。';
+    set('epRepNote',designNote+(adjust==='raw'?'当前不作多重校正，柱上星号与标红均依据原始 p < 0.05。':'柱上依次为原始 p / BH q 星号，着色依据 BH q < 0.05。复核项见表格。'));
     const chips=$('epRepChips');chips.textContent='';
     if(!groupMode)list.forEach((item,idx)=>{
       const chip=document.createElement('span');chip.className='epRepChip';
@@ -415,49 +424,68 @@
     const ctrlSel=$('epRepControl');ctrlSel.textContent='';
     const addOpt=(val,label)=>{const o=document.createElement('option');o.value=val;o.textContent=label;ctrlSel.append(o);};
     addOpt('','不检验（仅均值）');
-    for(const r of summary.rows)addOpt(String(r.seq),r.name+(r.name==='#'+r.seq?'':'（#'+r.seq+'）')+' · 均值 '+score(r.mean));
+    for(const r of summary.rows){
+      const st=statOf(r);
+      addOpt(String(r.seq),r.name+(r.name==='#'+r.seq?'':'（#'+r.seq+'）')+(byRank?' · 平均第 '+score(st.mean)+' 名':' · 均值 '+score(st.mean)));
+    }
     ctrlSel.value=summary.controlSeq!=null?String(summary.controlSeq):'';
     if(!summary.rows.length)return;
     const repSort=$('epRepSort').value||'seq';
-    const plotRows=sortChartItems(summary.rows,repSort,r=>r.mean);
+    const plotRows=sortChartItems(summary.rows,repSort,r=>{
+      const st=statOf(r);
+      return byRank?(Number.isFinite(st.mean)?-st.mean:null):st.mean;
+    });
     if(state.selectedSeq==null || !plotRows.some(r=>r.seq===state.selectedSeq))state.selectedSeq=plotRows[0].seq;
-    const left=38,right=28,top=34,bottom=30,minSlot=56;
+    const left=byRank?46:38,right=28,top=34,bottom=30,minSlot=56;
     const vw=Math.max(560,plotRows.length*minSlot+left+right),vh=230;
     const pw=vw-left-right,ph=vh-top-bottom,slot=pw/plotRows.length,barW=Math.max(8,Math.min(28,slot*.68));
-    const maxVal=plotRows.reduce((m,r)=>Math.max(m,Number.isFinite(r.mean)?r.mean+errOf(r):0,...r.valid),0);
+    const maxRank=Math.max(2,summary.maxRank||plotRows.length),rankFloor=maxRank+.5,rankCeil=1-Math.max(.6,(rankFloor-1)*.22);
+    const maxVal=byRank?0:plotRows.reduce((m,r)=>Math.max(m,Number.isFinite(r.mean)?r.mean+errOf(r):0,...r.valid),0);
     const yMax=Math.max(10,maxVal*1.2);
-    const yOf=v=>(top+ph*(1-Math.max(0,v)/yMax)).toFixed(1);
-    const grid=[0,yMax/2,yMax].map(v=>`<line class="epChartGrid" x1="${left}" x2="${left+pw}" y1="${yOf(v)}" y2="${yOf(v)}"/><text class="epChartLabel" x="${left-4}" y="${Number(yOf(v))+4}" text-anchor="end">${v.toFixed(0)}</text>`).join('');
-    const significance=r=>[
-      r.pairs!=null?'配对 n='+r.pairs:'',
-      r.diagnostic || (r.p!=null?'原始 p='+fmtP(r.p)+' '+r.stars+' · BH q='+fmtP(r.q)+' '+r.qStars:'')
+    const yOf=v=>byRank?(top+ph*(v-rankCeil)/(rankFloor-rankCeil)).toFixed(1):(top+ph*(1-Math.max(0,v)/yMax)).toFixed(1);
+    const tickVals=byRank?[...new Set([1,Math.round((1+maxRank)/2),maxRank])]:[0,yMax/2,yMax];
+    const grid=tickVals.map(v=>`<line class="epChartGrid" x1="${left}" x2="${left+pw}" y1="${yOf(v)}" y2="${yOf(v)}"/><text class="epChartLabel" x="${left-4}" y="${Number(yOf(v))+4}" text-anchor="end">${byRank?'第'+v+'名':v.toFixed(0)}</text>`).join('');
+    const significance=st=>[
+      st.pairs!=null?'配对 n='+st.pairs:'',
+      st.diagnostic || (st.p!=null?'原始 p='+fmtP(st.p)+' '+st.stars+' · BH q='+fmtP(st.q)+' '+st.qStars:'')
     ].filter(Boolean).join(' · ');
     const svgBars=plotRows.map((r,i)=>{
-      const cx=left+(i+.5)*slot,x=cx-barW/2,y=Number(yOf(r.mean||0)),h=Math.max(1,top+ph-y);
-      const err=errOf(r)??0,eTop=Number(yOf((r.mean||0)+err)),eBot=Number(yOf(Math.max(0,(r.mean||0)-err)));
-      const sigVal=adjust==='raw'?r.p:r.q;
-      const sigUp=!r.isControl && Number.isFinite(sigVal) && sigVal<.05 && r.diff>0;
+      const st=statOf(r),series=byRank?r.ranks:r.scores;
+      const err=errOf(st)??0,cx=left+(i+.5)*slot,x=cx-barW/2;
+      const meanVal=Number.isFinite(st.mean)?st.mean:(byRank?rankFloor:0);
+      const y=Number(yOf(meanVal)),h=Math.max(1,top+ph-y);
+      const eTop=Number(yOf(byRank?Math.max(rankCeil,meanVal-err):meanVal+err));
+      const eBot=Number(yOf(byRank?Math.min(rankFloor,meanVal+err):Math.max(0,meanVal-err)));
+      const sigVal=adjust==='raw'?st.p:st.q;
+      const sigUp=!st.isControl && Number.isFinite(sigVal) && sigVal<.05 && (byRank?st.diff<0:st.diff>0);
       const sigAttr=sigUp?'up':'';
-      const tip=`${esc(r.name)} · 均值 ${score(r.mean)} ± ${score(errOf(r))}（n=${r.n}）${esc(significance(r))}`;
-      const bar=`<rect class="epRepBar" data-seq="${r.seq}" data-control="${r.isControl}" data-sig="${sigAttr}" data-selected="${r.seq===state.selectedSeq}" x="${x.toFixed(1)}" y="${y.toFixed(1)}" width="${barW.toFixed(1)}" height="${h.toFixed(1)}"><title>${tip}</title></rect>`;
-      const whisker=r.n>=2?`<line class="epRepErr" x1="${cx.toFixed(1)}" x2="${cx.toFixed(1)}" y1="${eTop.toFixed(1)}" y2="${eBot.toFixed(1)}"/><line class="epRepErr" x1="${(cx-4).toFixed(1)}" x2="${(cx+4).toFixed(1)}" y1="${eTop.toFixed(1)}" y2="${eTop.toFixed(1)}"/><line class="epRepErr" x1="${(cx-4).toFixed(1)}" x2="${(cx+4).toFixed(1)}" y1="${eBot.toFixed(1)}" y2="${eBot.toFixed(1)}"/>`:'';
-      const pts=r.scores.map((v,idx)=>Number.isFinite(v)?{v,idx}:null).filter(Boolean);
+      const tip=byRank
+        ?`${esc(r.name)} · 平均第 ${score(st.mean)} ± ${score(errOf(st))} 名（n=${st.n}批）${esc(significance(st))}`
+        :`${esc(r.name)} · 均值 ${score(st.mean)} ± ${score(errOf(st))}（n=${st.n}）${esc(significance(st))}`;
+      const bar=`<rect class="epRepBar" data-seq="${r.seq}" data-control="${st.isControl}" data-sig="${sigAttr}" data-selected="${r.seq===state.selectedSeq}" x="${x.toFixed(1)}" y="${y.toFixed(1)}" width="${barW.toFixed(1)}" height="${h.toFixed(1)}"><title>${tip}</title></rect>`;
+      const whisker=st.n>=2?`<line class="epRepErr" x1="${cx.toFixed(1)}" x2="${cx.toFixed(1)}" y1="${eTop.toFixed(1)}" y2="${eBot.toFixed(1)}"/><line class="epRepErr" x1="${(cx-4).toFixed(1)}" x2="${(cx+4).toFixed(1)}" y1="${eTop.toFixed(1)}" y2="${eTop.toFixed(1)}"/><line class="epRepErr" x1="${(cx-4).toFixed(1)}" x2="${(cx+4).toFixed(1)}" y1="${eBot.toFixed(1)}" y2="${eBot.toFixed(1)}"/>`:'';
+      const pts=series.map((v,idx)=>Number.isFinite(v)?{v,idx}:null).filter(Boolean);
       const dots=pts.map((pt,k)=>{
         const dx=pts.length<=1?0:((k/(pts.length-1))-.5)*Math.min(barW*.68,12);
-        return `<circle class="epRepDot" data-seq="${r.seq}" cx="${(cx+dx).toFixed(1)}" cy="${yOf(pt.v)}" r="3.2" fill="${repDots[pt.idx%repDots.length]}"><title>${esc(list[pt.idx].name)} · ${esc(r.name)}: ${score(pt.v)}</title></circle>`;
+        const dotTip=byRank
+          ?`${esc(list[pt.idx].name)} · ${esc(r.name)}: 第${rankNum(pt.v)}名（红度 ${score(r.scores[pt.idx])}）`
+          :`${esc(list[pt.idx].name)} · ${esc(r.name)}: ${score(pt.v)}`;
+        return `<circle class="epRepDot" data-seq="${r.seq}" cx="${(cx+dx).toFixed(1)}" cy="${yOf(pt.v)}" r="3.2" fill="${repDots[pt.idx%repDots.length]}"><title>${dotTip}</title></circle>`;
       }).join('');
       const topDot=pts.length?Math.min(...pts.map(pt=>Number(yOf(pt.v)))):y;
       const topMark=Math.min(y,eTop,topDot)-6;
-      const level=r.isControl?'ctrl':(Number.isFinite(sigVal) && sigVal<.05?'sig':'');
-      const mark=r.diagnostic?'复核':adjust==='raw'?r.stars:r.p!=null?r.stars+'/'+r.qStars:r.stars;
+      const level=st.isControl?'ctrl':(Number.isFinite(sigVal) && sigVal<.05?'sig':'');
+      const mark=st.diagnostic?'复核':adjust==='raw'?st.stars:st.p!=null?st.stars+'/'+st.qStars:st.stars;
       const sigTxt=mark!=='—'?`<text class="epRepSig" data-level="${level}" x="${cx.toFixed(1)}" y="${Math.max(12,topMark).toFixed(1)}" text-anchor="middle">${esc(mark)}</text>`:'';
       const tick=`<text class="epChartLabel epChartSeq" x="${cx.toFixed(1)}" y="${vh-8}" text-anchor="middle">${esc(r.name)}</text>`;
       return bar+whisker+dots+sigTxt+tick;
     }).join('');
-    $('epRepPlot').innerHTML=`<svg viewBox="0 0 ${vw} ${vh}" width="${vw}" height="${vh}" role="img" aria-label="多次重复散点柱状图">${grid}${svgBars}<line class="epChartAxis" x1="${left}" x2="${left+pw}" y1="${top+ph}" y2="${top+ph}"/></svg>`;
-    const sel=summary.rows.find(r=>r.seq===state.selectedSeq)||summary.rows[0];
+    $('epRepPlot').innerHTML=`<svg viewBox="0 0 ${vw} ${vh}" width="${vw}" height="${vh}" role="img" aria-label="${byRank?'跨批次内排名散点柱状图':'多次重复散点柱状图'}">${grid}${svgBars}<line class="epChartAxis" x1="${left}" x2="${left+pw}" y1="${top+ph}" y2="${top+ph}"/></svg>`;
+    const sel=summary.rows.find(r=>r.seq===state.selectedSeq)||summary.rows[0],selSt=sel?statOf(sel):null;
     const dotKey=list.map((item,idx)=>`<span class="epKeyItem"><span style="color:${repDots[idx%repDots.length]}">●</span> ${esc(item.name)}</span>`).join(' ');
-    const selDetail=sel?`<span class="epKeyItem">选中 <b>${esc(sel.name)}</b>：${score(sel.mean)} ± ${score(errOf(sel))} ｜ 各次 [${sel.scores.map(v=>v==null?"—":score(v)).join(', ')}] ｜ ${esc(significance(sel))}</span>`:'';
+    const selDetail=sel?(byRank
+      ?`<span class="epKeyItem">选中 <b>${esc(sel.name)}</b>：平均第 ${score(selSt.mean)} ± ${score(errOf(selSt))} 名（中位第 ${rankNum(selSt.median)} 名） ｜ 各批名次 [${sel.ranks.map(v=>v==null?"—":rankNum(v)).join(', ')}] ｜ ${esc(significance(selSt))}</span>`
+      :`<span class="epKeyItem">选中 <b>${esc(sel.name)}</b>：${score(selSt.mean)} ± ${score(errOf(selSt))} ｜ 各次 [${sel.scores.map(v=>v==null?"—":score(v)).join(', ')}] ｜ ${esc(significance(selSt))}</span>`):'';
     $('epRepKey').innerHTML=`<span>${dotKey}</span><span>${selDetail}</span>`;
     if(sel && !groupMode)$('epRepNameInput').value=rep.labels[sel.seq]||'';
     $('epRepNameApply').onclick=()=>{
@@ -468,22 +496,23 @@
     };
     const tbody=$('epRepTable');tbody.textContent='';
     for(const r of plotRows){
+      const st=statOf(r);
       const rowEl=document.createElement('div');
       rowEl.className='epRepLine epRepRow';
       rowEl.setAttribute('aria-pressed',r.seq===state.selectedSeq);
-      if(r.isControl)rowEl.dataset.control='true';
+      if(st.isControl)rowEl.dataset.control='true';
       rowEl.onclick=e=>{if(e.target?.className!=='epCtrlBtn'){state.selectedSeq=r.seq;renderReplicates();}};
       const addSpan=(text,cls,attr)=>{const s=document.createElement('span');if(cls)s.className=cls;if(attr)s.setAttribute(attr[0],attr[1]);s.textContent=text;rowEl.append(s);return s;};
-      addSpan(groupMode?r.name+" · n="+r.n:r.name+(r.name==='#'+r.seq?'':' (#'+r.seq+')'));
-      addSpan(score(r.mean)+' ± '+score(errOf(r)));
-      addSpan(r.diff==null?'—':(r.diff>=0?'+':'')+r.diff.toFixed(2));
-      addSpan(significance(r)||'—');
-      const sigCell=r.isControl?'对照':adjust==='raw'?r.stars:r.stars+' / '+r.qStars;
-      const sigHit=Number.isFinite(adjust==='raw'?r.p:r.q) && (adjust==='raw'?r.p:r.q)<.05;
+      addSpan(groupMode?r.name+" · n="+st.n:r.name+(r.name==='#'+r.seq?'':' (#'+r.seq+')'));
+      addSpan(fmtStat(st.mean)+' ± '+score(errOf(st))+(byRank?' 名':''));
+      addSpan(st.diff==null?'—':(st.diff>=0?'+':'')+st.diff.toFixed(2)+(byRank?' 名':''));
+      addSpan(significance(st)||'—');
+      const sigCell=st.isControl?'对照':adjust==='raw'?st.stars:st.stars+' / '+st.qStars;
+      const sigHit=Number.isFinite(adjust==='raw'?st.p:st.q) && (adjust==='raw'?st.p:st.q)<.05;
       addSpan(sigCell,'epSigTag',sigHit?['data-level','sig']:null);
       const op=document.createElement('span');
       const btn=document.createElement('button');btn.type='button';btn.className='epCtrlBtn';
-      btn.textContent=r.isControl?'当前对照':'设为对照';
+      btn.textContent=st.isControl?'当前对照':'设为对照';
       btn.onclick=e=>{e.stopPropagation?.();state.controlSeq=r.seq;state.selectedSeq=r.seq;if(!groupMode)saveRepStorage();renderReplicates();};
       op.append(btn);rowEl.append(op);tbody.append(rowEl);
     }
@@ -597,15 +626,17 @@
   $('epGroupMode').onchange=()=>{
     const next=$('epGroupMode').value;
     $('epBatchNameBox').hidden=true;
-    if(!groupMode)savedMethod=$('epRepMethod').value;
+    if(!groupMode){savedMethod=$('epRepMethod').value;savedMetric=$('epRepMetric').value;}
     groupMode=next;
-    $('epRepMethod').value=next?'welch':savedMethod;
+    $('epRepMethod').value=next?'welch':(savedMethod||'welch');
+    $('epRepMetric').value=next?'score':(savedMetric||'score');
     if(!next && rep.list[0]?.layout)$('epOrderMode').value=rep.list[0].orderMode;
     resetGroupSelection();notice('');
     if(batch.views.length)commitBatch(batch.views,batch.index,batch.frame);
     else render();
   };
   $('epGroupSize').oninput=()=>{resetGroupSelection();renderReplicates();};
+  $('epRepMetric').onchange=renderReplicates;
   $('epRepControl').onchange=()=>{
     const v=$('epRepControl').value;
     statsState().controlSeq=v===''?null:Number(v);
@@ -1001,7 +1032,7 @@
     if(batch.views.length)commitBatch(batch.views,batch.index,batch.frame);
     else render();
   };
-  $('epRepCsv').onclick=()=>{if(groupMode?groupSummary:rep.list.length)save(new Blob([ep.replicateCsv(groupSummary||repSummary())],{type:'text/csv;charset=utf-8'}),'csv','LycoScope-EP-replicates-');};
+  $('epRepCsv').onclick=()=>{if(groupMode?groupSummary:rep.list.length)save(new Blob([ep.replicateCsv(groupSummary||repSummary(),{metric:groupMode?'score':($('epRepMetric').value||'score')})],{type:'text/csv;charset=utf-8'}),'csv','LycoScope-EP-replicates-');};
   $('epClear').onclick=()=>{
     if(!window.confirm('清空当前模式的图片和读数？请确认已导出。'))return;
     stop();reference='';notice('');

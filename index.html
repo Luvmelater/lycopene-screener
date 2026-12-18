@@ -1,16 +1,16 @@
 <!doctype html>
 <html lang="zh-CN">
 <head>
-<meta id="assetVersion" content="013a1eebb9a3">
+<meta id="assetVersion" content="ad9136577834">
 <meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
 <meta name="theme-color" content="#eff3f3"><title>LycoScope · 菌落筛选工作台</title>
 <link rel="manifest" href="./manifest.webmanifest">
 <link rel="icon" type="image/png" href="./icon-192.png">
 <link rel="apple-touch-icon" href="./icon-192.png">
-<link rel="stylesheet" href="./style.css?v=013a1eebb9a3">
-<script src="./detector.js?v=013a1eebb9a3" defer></script><script src="./fusion.js?v=013a1eebb9a3" defer></script><script src="./demo.js?v=013a1eebb9a3" defer></script><script src="./results.js?v=013a1eebb9a3" defer></script><script src="./distribution.js?v=013a1eebb9a3" defer></script><script src="./viewer.js?v=013a1eebb9a3" defer></script><script src="./capture.js?v=013a1eebb9a3" defer></script><script src="./session.js?v=013a1eebb9a3" defer></script><script src="./app.js?v=013a1eebb9a3" defer></script>
-<link rel="stylesheet" href="./ep.css?v=013a1eebb9a3">
-<script src="./ep.js?v=013a1eebb9a3" defer></script><script src="./ep-ui.js?v=013a1eebb9a3" defer></script>
+<link rel="stylesheet" href="./style.css?v=ad9136577834">
+<script src="./detector.js?v=ad9136577834" defer></script><script src="./fusion.js?v=ad9136577834" defer></script><script src="./demo.js?v=ad9136577834" defer></script><script src="./results.js?v=ad9136577834" defer></script><script src="./distribution.js?v=ad9136577834" defer></script><script src="./viewer.js?v=ad9136577834" defer></script><script src="./capture.js?v=ad9136577834" defer></script><script src="./session.js?v=ad9136577834" defer></script><script src="./app.js?v=ad9136577834" defer></script>
+<link rel="stylesheet" href="./ep.css?v=ad9136577834">
+<script src="./ep.js?v=ad9136577834" defer></script><script src="./ep-ui.js?v=ad9136577834" defer></script>
 </head>
 <body>
 <header class="topbar"><div class="navwrap">
@@ -290,6 +290,10 @@
       <figcaption class="epChartHead">
         <div><strong id="epRepTitle">多次重复散点柱状图</strong><span id="epRepSub"></span></div>
         <div class="epChartTools">
+          <select id="epRepMetric" aria-label="重复对比指标">
+            <option value="score" selected>按红度值</option>
+            <option value="rank">按批内排名</option>
+          </select>
           <label class="epInlineLabel">对照 <select id="epRepControl" aria-label="选择统计检验对照样本"></select></label>
           <select id="epRepMethod" aria-label="统计检验方法">
             <option value="welch" selected>Welch t 检验</option>

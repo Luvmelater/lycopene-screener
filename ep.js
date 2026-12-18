@@ -1019,6 +1019,45 @@
     return {t,df,p:tTwoSidedP(t,df)};
   }
   const starsOf=p=>p==null?'—':p<.0001?'****':p<.001?'***':p<.01?'**':p<.05?'*':'ns';
+  function batchRanks(rep){
+    const entries=[];
+    for(const item of rep.items||[])if(Number.isFinite(item?.score))entries.push({seq:item.seq,score:item.score});
+    entries.sort((a,b)=>b.score-a.score || a.seq-b.seq);
+    const ranks=new Map();
+    for(let i=0;i<entries.length;){
+      let j=i+1;
+      while(j<entries.length && entries[j].score===entries[i].score)j++;
+      const avgRank=(i+1+j)/2;
+      for(let k=i;k<j;k++)ranks.set(entries[k].seq,avgRank);
+      i=j;
+    }
+    return {ranks,count:entries.length};
+  }
+  function analyzeSeries(seriesList,ctrlIdx,method){
+    const statsList=seriesList.map(series=>{
+      const valid=series.filter(Number.isFinite),st=sampleStats(valid);
+      return {valid,n:st.n,mean:st.mean,median:st.median,sd:st.sd,sem:st.sem,
+        isControl:false,diff:null,t:null,df:null,p:null,q:null,stars:'—',qStars:'—'};
+    });
+    if(ctrlIdx>=0 && ctrlIdx<seriesList.length){
+      const ctrlSeries=seriesList[ctrlIdx],ctrlSt=statsList[ctrlIdx];
+      for(let i=0;i<seriesList.length;i++){
+        const st=statsList[i];
+        if(i===ctrlIdx){st.isControl=true;st.diff=0;st.stars='对照';continue;}
+        if(Number.isFinite(st.mean) && Number.isFinite(ctrlSt.mean))st.diff=st.mean-ctrlSt.mean;
+        const res=compareScores(seriesList[i],ctrlSeries,method);
+        if(res)Object.assign(st,res,{stars:starsOf(res.p)});
+      }
+      const tested=statsList.filter(s=>!s.isControl && Number.isFinite(s.p)).sort((a,b)=>a.p-b.p);
+      let prev=1;
+      for(let i=tested.length-1;i>=0;i--){
+        prev=Math.min(prev,tested[i].p*tested.length/(i+1));
+        tested[i].q=Math.min(1,prev);
+      }
+    }
+    for(const st of statsList)st.qStars=starsOf(st.q);
+    return statsList;
+  }
   function summarizeReplicates(replicates,options={}){
     // Older callers may provide grid positions without image coordinates.
     const first=replicates?.[0]?.items||[];
@@ -1030,6 +1069,7 @@
       return {...rep,items:rep.items.filter(p=>grid.has(gridKey(p))).map(p=>({...p,seq:grid.get(gridKey(p))}))};
     });
     const method=options.method==='paired'?'paired':'welch',labelsMap=options.labels||{};
+    const repRanks=reps.map(batchRanks);
     const seqSet=new Set();
     for(const rep of reps)for(const item of rep.items||[])seqSet.add(item.seq);
     const seqs=Array.from(seqSet).sort((a,b)=>a-b);
@@ -1040,31 +1080,22 @@
         if(hit && gridRow==null){gridRow=hit.gridRow;gridCol=hit.gridCol;}
         return Number.isFinite(hit?.score)?hit.score:null;
       });
-      const valid=scores.filter(Number.isFinite),st=sampleStats(valid);
+      const ranks=repRanks.map(({ranks:rMap})=>rMap.get(seq)??null);
       const custom=typeof labelsMap[seq]==='string'?labelsMap[seq].trim():'';
-      return {seq,id:'#'+seq,name:custom||'#'+seq,gridRow,gridCol,scores,valid,
-        n:st.n,mean:st.mean,median:st.median,sd:st.sd,sem:st.sem,
-        isControl:false,diff:null,t:null,df:null,p:null,q:null,stars:'—'};
+      return {seq,id:'#'+seq,name:custom||'#'+seq,gridRow,gridCol,scores,ranks};
     });
     const ctrlSeq=options.controlSeq!=null?Number(options.controlSeq):null;
-    const ctrl=rows.find(r=>r.seq===ctrlSeq)||null;
-    if(ctrl){
-      for(const row of rows){
-        if(row===ctrl){row.isControl=true;row.diff=0;row.stars='对照';continue;}
-        if(Number.isFinite(row.mean) && Number.isFinite(ctrl.mean))row.diff=row.mean-ctrl.mean;
-        const res=compareScores(row.scores,ctrl.scores,method);
-        if(res)Object.assign(row,res,{stars:starsOf(res.p)});
-      }
-      const tested=rows.filter(r=>!r.isControl && Number.isFinite(r.p)).sort((a,b)=>a.p-b.p);
-      let prev=1;
-      for(let i=tested.length-1;i>=0;i--){
-        prev=Math.min(prev,tested[i].p*tested.length/(i+1));
-        tested[i].q=Math.min(1,prev);
-      }
+    const ctrlIdx=ctrlSeq!=null?rows.findIndex(r=>r.seq===ctrlSeq):-1;
+    const ctrl=ctrlIdx>=0?rows[ctrlIdx]:null;
+    const scoreStats=analyzeSeries(rows.map(r=>r.scores),ctrlIdx,method);
+    const rankStats=analyzeSeries(rows.map(r=>r.ranks),ctrlIdx,method);
+    for(let i=0;i<rows.length;i++){
+      Object.assign(rows[i],scoreStats[i],{rankStats:rankStats[i]});
     }
-    for(const row of rows)row.qStars=starsOf(row.q);
+    const batchCounts=repRanks.map(b=>b.count);
+    const maxRank=batchCounts.reduce((m,n)=>Math.max(m,n),0);
     const maxTop=rows.reduce((m,r)=>Math.max(m,Number.isFinite(r.mean)?r.mean+(r.sd||0):0,...r.valid),0);
-    return {replicates:reps,rows,controlSeq:ctrl?ctrl.seq:null,method,maxTop};
+    return {replicates:reps,rows,controlSeq:ctrl?ctrl.seq:null,method,maxTop,maxRank,batchCounts};
   }
   // Transpose physical tubes into replicate columns only after view fusion.
   function summarizeTubes(rows,{mode,size,labels={},controlSeq=null}={}){
@@ -1090,17 +1121,26 @@
     }
     return {...result,groupMode:mode};
   }
-  function replicateCsv(summary){
+  function replicateCsv(summary,options={}){
     const reps=summary?.replicates||[],rows=summary?.rows||[],method=summary?.method==='paired'?'配对t检验':'Welch t检验';
-    const header=['顺位','名称','行','列','均值','中位数','标准差SD','标准误SEM','重复次数','检验方法','对照顺位','均值差','t值','自由度','p值','q值(BH)','原始p显著性','BH q显著性','有效配对数','检验诊断'];
+    const byRank=options.metric==='rank' && !summary?.groupMode;
+    const header=byRank
+      ?['顺位','名称','行','列','平均名次','中位名次','标准差SD','标准误SEM','有效批次数','检验方法','对照顺位','名次均值差','t值','自由度','p值','q值(BH)','原始p显著性','BH q显著性','有效配对数','检验诊断',
+        ...reps.map(r=>r.name+'(批内名次)'),...reps.map(r=>r.name+'(红度)')]
+      :['顺位','名称','行','列','均值','中位数','标准差SD','标准误SEM','重复次数','检验方法','对照顺位','均值差','t值','自由度','p值','q值(BH)','原始p显著性','BH q显著性','有效配对数','检验诊断',
+        ...reps.map(r=>r.name)];
     if(summary.groupMode){
       header[0]='样品序号';header[2]='分组方式';header[3]='管位顺序';
     }
-    for(const rep of reps)header.push(rep.name);
-    const lines=rows.map(r=>[
-      r.seq,safeCellId(r.name),summary.groupMode??r.gridRow,r.tubes?.join(" / ")??r.gridCol,r.mean,r.median,r.sd,r.sem,r.n,
-      summary.controlSeq!=null?method:'',summary.controlSeq,r.diff,r.t,r.df,r.p,r.q,r.stars,r.qStars,r.pairs,r.diagnostic,...r.scores
-    ]);
+    const lines=rows.map(r=>{
+      const st=byRank?(r.rankStats||r):r;
+      const tail=byRank?[...(r.ranks||[]),...(r.scores||[])]:(r.scores||[]);
+      return [
+        r.seq,safeCellId(r.name),summary.groupMode??r.gridRow,r.tubes?.join(" / ")??r.gridCol,
+        st.mean,st.median,st.sd,st.sem,st.n,
+        summary.controlSeq!=null?method:'',summary.controlSeq,st.diff,st.t,st.df,st.p,st.q,st.stars,st.qStars,st.pairs,st.diagnostic,...tail
+      ];
+    });
     return '\uFEFF'+[header,...lines].map(csvLine).join('\r\n');
   }
   function bundle({rows,views,registrations,replicates,labels,version,grouped}){
