@@ -1309,33 +1309,62 @@
   function summarizeReplicates(replicates,options={}){
     // Older callers may provide grid positions without image coordinates.
     checkReplicates(replicates||[]);
-    const first=replicates?.[0]?.items||[];
-    const gridKey=p=>p.gridRow+','+p.gridCol;
-    const grid=new Map(first.map(p=>[gridKey(p),p.seq]));
-    const hasGrid=first.length && grid.size===first.length && first.every(p=>p.gridRow && p.gridCol);
-    const reps=(replicates||[]).map(rep=>{
-      if(!hasGrid || rep.layout || !rep.items?.every(p=>p.gridRow && p.gridCol))return rep;
-      return {...rep,items:rep.items.filter(p=>grid.has(gridKey(p))).map(p=>({...p,seq:grid.get(gridKey(p))}))};
-    });
+    const matchMode=options.matchMode==='name'?'name':'layout';
     const method=options.method==='paired'?'paired':'welch',labelsMap=options.labels||{};
+    let reps=replicates||[],namesMap=labelsMap,extraGrid=new Map();
+    if(matchMode==='name'){
+      const nameSeq=new Map(),order=[];
+      reps=reps.map(rep=>{
+        const buckets=new Map();
+        for(const item of rep.items||[]){
+          const rawName=typeof item.name==='string' && item.name.trim()?item.name.trim():
+            (typeof rep.labels?.[item.seq]==='string' && rep.labels[item.seq].trim()?rep.labels[item.seq].trim():
+              (typeof labelsMap[item.seq]==='string' && labelsMap[item.seq].trim()?labelsMap[item.seq].trim():'#'+item.seq));
+          if(!nameSeq.has(rawName)){nameSeq.set(rawName,order.length+1);order.push(rawName);}
+          if(!buckets.has(rawName))buckets.set(rawName,[]);
+          buckets.get(rawName).push(item);
+        }
+        const merged=[];
+        for(const [name,list] of buckets){
+          const validScores=list.map(x=>x.score).filter(Number.isFinite);
+          const avgScore=validScores.length?validScores.reduce((s,v)=>s+v,0)/validScores.length:null;
+          const seq=nameSeq.get(name);
+          if(!extraGrid.has(seq) && list.length===1)extraGrid.set(seq,{gridRow:list[0].gridRow??null,gridCol:list[0].gridCol??null});
+          merged.push({seq,name,score:avgScore,gridRow:list.length===1?(list[0].gridRow??null):null,gridCol:list.length===1?(list[0].gridCol??null):null});
+        }
+        return {...rep,items:merged};
+      });
+      namesMap=Object.fromEntries(order.map((name,idx)=>[idx+1,name]));
+    }else{
+      const first=replicates?.[0]?.items||[];
+      const gridKey=p=>p.gridRow+','+p.gridCol;
+      const grid=new Map(first.map(p=>[gridKey(p),p.seq]));
+      const hasGrid=first.length && grid.size===first.length && first.every(p=>p.gridRow && p.gridCol);
+      reps=reps.map(rep=>{
+        if(!hasGrid || rep.layout || !rep.items?.every(p=>p.gridRow && p.gridCol))return rep;
+        return {...rep,items:rep.items.filter(p=>grid.has(gridKey(p))).map(p=>({...p,seq:grid.get(gridKey(p))}))};
+      });
+    }
     for(const r of reps)checkSeq(r.items||[]);
     const repRanks=reps.map(batchRanks);
     const seqSet=new Set();
     for(const rep of reps)for(const item of rep.items||[])seqSet.add(item.seq);
     const seqs=Array.from(seqSet).sort((a,b)=>a-b);
     const rows=seqs.map(seq=>{
-      let gridRow=null,gridCol=null;
+      let gridRow=extraGrid.get(seq)?.gridRow??null,gridCol=extraGrid.get(seq)?.gridCol??null;
       const scores=reps.map(rep=>{
         const hit=(rep.items||[]).find(item=>item.seq===seq);
-        if(hit && gridRow==null){gridRow=hit.gridRow;gridCol=hit.gridCol;}
+        if(matchMode==='layout' && hit && gridRow==null){gridRow=hit.gridRow;gridCol=hit.gridCol;}
         return Number.isFinite(hit?.score)?hit.score:null;
       });
       const ranks=repRanks.map(({ranks:rMap})=>rMap.get(seq)??null);
-      const custom=typeof labelsMap[seq]==='string'?labelsMap[seq].trim():'';
+      const custom=typeof namesMap[seq]==='string'?namesMap[seq].trim():'';
       return {seq,id:'#'+seq,name:custom||'#'+seq,gridRow,gridCol,scores,ranks};
     });
+    const ctrlByName=matchMode==='name' && typeof options.controlName==='string' && options.controlName.trim()
+      ?rows.findIndex(r=>r.name===options.controlName.trim()):-1;
     const ctrlSeq=options.controlSeq!=null?Number(options.controlSeq):null;
-    const ctrlIdx=ctrlSeq!=null?rows.findIndex(r=>r.seq===ctrlSeq):-1;
+    const ctrlIdx=ctrlByName>=0?ctrlByName:(ctrlSeq!=null?rows.findIndex(r=>r.seq===ctrlSeq):-1);
     const ctrl=ctrlIdx>=0?rows[ctrlIdx]:null;
     const scoreStats=analyzeSeries(rows.map(r=>r.scores),ctrlIdx,method);
     const rankStats=analyzeSeries(rows.map(r=>r.ranks),ctrlIdx,method);
@@ -1345,7 +1374,7 @@
     const batchCounts=repRanks.map(b=>b.count);
     const maxRank=batchCounts.reduce((m,n)=>Math.max(m,n),0);
     const maxTop=rows.reduce((m,r)=>Math.max(m,Number.isFinite(r.mean)?r.mean+(r.sd||0):0,...r.valid),0);
-    return {replicates:reps,rows,controlSeq:ctrl?ctrl.seq:null,method,maxTop,maxRank,batchCounts};
+    return {replicates:reps,rows,controlSeq:ctrl?ctrl.seq:null,controlName:ctrl?ctrl.name:null,matchMode,method,maxTop,maxRank,batchCounts};
   }
   // Transpose physical tubes into replicate columns only after view fusion.
   function summarizeTubes(rows,{mode,size,labels={},controlSeq=null,controlName}={}){

@@ -1,16 +1,16 @@
 <!doctype html>
 <html lang="zh-CN">
 <head>
-<meta id="assetVersion" content="6d99c72d8164">
+<meta id="assetVersion" content="1e9d5604eec2">
 <meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
 <meta name="theme-color" content="#eff3f3"><title>LycoScope · 菌落筛选工作台</title>
 <link rel="manifest" href="./manifest.webmanifest">
 <link rel="icon" type="image/png" href="./icon-192.png">
 <link rel="apple-touch-icon" href="./icon-192.png">
-<link rel="stylesheet" href="./style.css?v=6d99c72d8164">
-<script src="./detector.js?v=6d99c72d8164" defer></script><script src="./fusion.js?v=6d99c72d8164" defer></script><script src="./demo.js?v=6d99c72d8164" defer></script><script src="./results.js?v=6d99c72d8164" defer></script><script src="./distribution.js?v=6d99c72d8164" defer></script><script src="./viewer.js?v=6d99c72d8164" defer></script><script src="./capture.js?v=6d99c72d8164" defer></script><script src="./session.js?v=6d99c72d8164" defer></script><script src="./app.js?v=6d99c72d8164" defer></script>
-<link rel="stylesheet" href="./ep.css?v=6d99c72d8164">
-<script src="./ep.js?v=6d99c72d8164" defer></script><script src="./ep-ui.js?v=6d99c72d8164" defer></script>
+<link rel="stylesheet" href="./style.css?v=1e9d5604eec2">
+<script src="./detector.js?v=1e9d5604eec2" defer></script><script src="./fusion.js?v=1e9d5604eec2" defer></script><script src="./demo.js?v=1e9d5604eec2" defer></script><script src="./results.js?v=1e9d5604eec2" defer></script><script src="./distribution.js?v=1e9d5604eec2" defer></script><script src="./viewer.js?v=1e9d5604eec2" defer></script><script src="./capture.js?v=1e9d5604eec2" defer></script><script src="./session.js?v=1e9d5604eec2" defer></script><script src="./app.js?v=1e9d5604eec2" defer></script>
+<link rel="stylesheet" href="./ep.css?v=1e9d5604eec2">
+<script src="./ep.js?v=1e9d5604eec2" defer></script><script src="./ep-ui.js?v=1e9d5604eec2" defer></script>
 </head>
 <body>
 <header class="topbar"><div class="navwrap">
@@ -215,6 +215,13 @@
           <p>输入已有顺位会交换两管，名称随管移动。分批模式同步更新已保存的重复组，同图模式单独编号。</p>
         </div>
         <details id="epCorrections" hidden><summary id="epCorrectionsSummary">逐点纠偏</summary><div id="epCorrectionList"></div></details>
+        <div id="epLayoutBlock" class="epLayoutBlock" hidden role="alert">
+          <p id="epLayoutBlockText"></p>
+          <div class="epActions">
+            <button id="epUseNameMatch" class="btn primary" type="button">按名称跨批 / 独立分析本批</button>
+            <button id="epDropOldReps" class="btn" type="button">清空旧重复（重开新批）</button>
+          </div>
+        </div>
         <div class="epLine epHead"><span>排名</span><span>管号</span><span>中位数</span><span>极差</span><span>次数</span></div>
         <div id="epRows"></div>
         <div class="exportbar">
@@ -238,6 +245,10 @@
           <option value="name">同图 · 相同编号合并</option>
         </select></label>
         <label id="epGroupSizeBox" hidden>每组管数 <input id="epGroupSize" type="number" min="1" step="1" value="3"></label>
+        <label id="epMatchModeBox">跨批对齐 <select id="epMatchMode" aria-label="跨批次样品对齐方式">
+          <option value="layout" selected>按第 1 批位置对应（需排列一致）</option>
+          <option value="name">按样品名称合并（可不同管数/摆法）</option>
+        </select></label>
       </div>
       <div class="epRepNote" id="epGroupPreview" aria-live="polite"></div>
     </section>

@@ -174,3 +174,7 @@
 #epCorrectionList { display:grid; gap:6px; margin:8px 0; max-height:260px; overflow:auto; }
 #epCorrectionList button { text-align:left; min-height:44px; }
 #epCorrections summary { cursor:pointer; padding:10px 0; }
+.epLayoutBlock { background:var(--warm); color:var(--warn); padding:10px 14px; border-top:1px solid var(--line); border-bottom:1px solid var(--line); }
+.epLayoutBlock[hidden] { display:none; }
+.epLayoutBlock p { margin:0 0 8px; font-size:.8125rem; line-height:1.55; font-weight:600; }
+.epLayoutBlock .epActions { flex-wrap:wrap; }
